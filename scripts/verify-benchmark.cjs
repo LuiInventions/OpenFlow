@@ -78,6 +78,16 @@ app.whenReady().then(async()=>{
    const label=await js("(()=>{const label=document.querySelector('.processing-speed-label'),gpu=document.querySelectorAll('.processing-speed')[1],row=label.parentElement;return {text:label.textContent,color:getComputedStyle(label).color,multilingual:getComputedStyle(document.querySelector('.engine-multilingual')).color,sameLine:Math.abs(label.getBoundingClientRect().top-gpu.getBoundingClientRect().top)<3,overflow:row.scrollWidth>row.clientWidth+1};})()");
    assert.equal(label.text,"(Speed)");assert.equal(label.color,label.multilingual);assert.equal(label.sameLine,true);assert.equal(label.overflow,false);
    fs.writeFileSync(path.join(evidence,`measured-${theme}-${width}.png`),(await win.webContents.capturePage()).toPNG());
+   const tooltip=await js("(()=>{const box=document.querySelector('.gpu-switch-row'),button=box.querySelector('.gpu-model-info button'),tip=box.querySelector('[role=tooltip]'),before=box.getBoundingClientRect().height,hidden=getComputedStyle(tip).visibility==='hidden',device=document.querySelector('[data-gpu-toggle]').getAttribute('aria-checked');button.focus();return {hidden,visible:getComputedStyle(tip).visibility==='visible',text:tip.textContent,font:parseFloat(getComputedStyle(tip).fontSize),sameHeight:before===box.getBoundingClientRect().height,sameDevice:device===document.querySelector('[data-gpu-toggle]').getAttribute('aria-checked'),right:tip.getBoundingClientRect().right,left:tip.getBoundingClientRect().left,description:button.getAttribute('aria-describedby')===tip.id};})()");
+   assert.equal(tooltip.hidden,true);assert.equal(tooltip.visible,true);assert.equal(tooltip.text,"A compatible NVIDIA graphics card is required to run Parakeet on your GPU.");assert.ok(tooltip.font<=11);assert.equal(tooltip.sameHeight,true);assert.equal(tooltip.sameDevice,true);assert.equal(tooltip.description,true);assert.ok(tooltip.left>=0&&tooltip.right<=width);
+   await js("document.querySelector('#api-key').focus()");
+   assert.equal(await js("getComputedStyle(document.querySelector('.gpu-model-tooltip')).visibility"),"hidden");
+   const infoPosition=await js("(()=>{const r=document.querySelector('.gpu-model-info button').getBoundingClientRect();return {x:Math.round(r.x+r.width/2),y:Math.round(r.y+r.height/2)};})()");
+   win.webContents.sendInputEvent({type:"mouseMove",...infoPosition});await pause(100);
+   assert.equal(await js("getComputedStyle(document.querySelector('.gpu-model-tooltip')).visibility"),"visible");
+   fs.writeFileSync(path.join(evidence,`gpu-tooltip-${theme}-${width}.png`),(await win.webContents.capturePage()).toPNG());
+   win.webContents.sendInputEvent({type:"mouseMove",x:5,y:5});win.webContents.sendInputEvent({type:"mouseLeave",x:5,y:5});await pause(100);
+   assert.equal(await js("getComputedStyle(document.querySelector('.gpu-model-tooltip')).visibility"),"hidden");
   }
   await api.stop();win.destroy();
   console.log(JSON.stringify({verified:true,automaticStartup:true,interruptedForUser:true,cpuAndGpuMedian:true,installationTrigger:true,cache:true,noHistory:true,unsavedInputPreserved:true,calls}));

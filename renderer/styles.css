@@ -2474,6 +2474,11 @@ button.saved {
 .models-settings-card .improvement-switches { gap: 10px; }
 
 /* Local speech device selection and its installation dialog. */
+.gpu-switch-row { position: relative; }
+.gpu-model-info { position: absolute; top: 12px; right: 14px; display: flex; z-index: 1; }
+.gpu-model-tooltip { position: absolute; right: 0; bottom: calc(100% + 8px); width: 250px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--fg); box-shadow: var(--shadow-sm); font-size: 11px; line-height: 1.4; visibility: hidden; opacity: 0; pointer-events: none; }
+.gpu-model-info:hover .gpu-model-tooltip,
+.gpu-model-info:focus-within .gpu-model-tooltip { visibility: visible; opacity: 1; }
 .gpu-switch-row .mode-slider-wrap { flex-shrink: 0; }
 .gpu-dialog { max-width: 520px; max-height: calc(100vh - 48px); overflow-y: auto; scrollbar-width: none; overscroll-behavior: contain; }
 .gpu-dialog::-webkit-scrollbar { display: none; width: 0; height: 0; }
