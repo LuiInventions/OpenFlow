@@ -950,6 +950,9 @@ h1 {
   margin-bottom: 4px;
 }
 
+.engine-multilingual,
+.processing-speeds .processing-speed-label { color: #28786f; }
+
 .engine-multilingual {
   display: inline-flex;
   align-items: center;
@@ -957,7 +960,6 @@ h1 {
   gap: 5px;
   grid-row: 3;
   margin-top: 4px;
-  color: #28786f;
   font-size: 10.5px;
   font-weight: 500;
   line-height: 1.2;
@@ -1150,6 +1152,8 @@ h1 {
   background: var(--fg);
   border-radius: 999px;
 }
+
+.engine-bar-fill.is-range { opacity: 0.5; }
 
 .engine-badge {
   font-size: 11px;
@@ -2478,11 +2482,12 @@ button.saved {
 .gpu-download-status strong { color: var(--fg); font-weight: 600; font-size: 13px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 body:has(#gpu-modal:not([hidden])) { overflow: hidden; }
 body:has(#gpu-modal:not([hidden])) main { overflow-y: hidden; }
-.processing-speeds { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 5px; font-size: 11px; line-height: 1.4; }
+.processing-speeds { display: flex; flex-wrap: nowrap; align-items: center; gap: 8px; margin-top: 5px; font-size: 11px; line-height: 1.4; }
 .processing-speed { display: inline-flex; align-items: baseline; gap: 5px; color: var(--muted); }
 .processing-speed + .processing-speed { padding-left: 10px; border-left: 1px solid var(--line); }
 .processing-speed strong { font-weight: 500; font-variant-numeric: tabular-nums; }
 .processing-speed.is-selected strong { color: var(--fg); }
+.processing-speeds .processing-speed-label { font-size: 10.5px; font-weight: 500; white-space: nowrap; }
 .gpu-package-list { margin: 0; padding: 0; list-style: none; font-size: 13px; }
 .gpu-package-list li { display: flex; justify-content: space-between; gap: 18px; padding: 9px 0; border-bottom: 1px solid rgba(128,128,128,.18); }
 .gpu-package-list span { white-space: nowrap; opacity: .65; }

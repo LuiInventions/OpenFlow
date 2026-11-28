@@ -36,7 +36,7 @@ app.whenReady().then(async () => {
             assert.ok(card.bottomGap >= 10);
           }
           assert.deepEqual(result.speeds,["≈5–35×","26,0\u00d7"]);
-          assert.deepEqual(result.speedBars,["80%"]);
+          assert.deepEqual(result.speedBars,["30%","26%"]);
           assert.equal(result.plus, false);
           assert.equal(result.removed.length, 4);
           for (const item of result.removed) {

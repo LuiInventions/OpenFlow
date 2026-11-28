@@ -708,26 +708,26 @@ function referenceAccuracyRows(engine) {
 function parakeetSpeed(model, device) {
   const result = model.speeds?.[device];
   if (result?.state === "measured" && result.estimated === false && Number.isFinite(result.speedX) && result.speedX > 0) {
-    return { label: speedLabel(result.speedX), hint: "Measured on this PC: median of audio duration / processing time for the bundled 10, 30 and 60 second speech files. Model loading and warm-up excluded." };
+    return { label: speedLabel(result.speedX), bar: speedBarPercent(result.speedX), hint: "Measured on this PC: median of audio duration / processing time for the bundled 10, 30 and 60 second speech files. Model loading and warm-up excluded. Speed bars share a 100× real-time scale; higher values fill the bar." };
   }
-  if (result?.state === "measuring") return { label: "Measuring…", hint: "Automatic local speed check in progress. Your recordings take priority." };
+  if (result?.state === "measuring") return { label: "Measuring…", bar: 0, hint: "Automatic local speed check in progress. Your recordings take priority." };
   const range = PARAKEET_SPEED_RANGES[device];
-  return { label: `≈${range[0]}–${range[1]}×`, hint: "Indicative reference range, not hardware limits. Actual speed can be outside this range. An automatic local check replaces it once the model is installed and OpenFlow is idle." };
+  return { label: `≈${range[0]}–${range[1]}×`, bar: range.map(speedBarPercent), hint: "Indicative reference range, not hardware limits. Actual speed can be outside this range. The shaded bar marks this range on a 100× real-time scale. An automatic local check replaces it once the model is installed and OpenFlow is idle." };
 }
 
 function parakeetMetricsHtml(model) {
   const device = model.device === "gpu" ? "gpu" : "cpu";
   const speed = parakeetSpeed(model, device);
-  return engineMetricsHtml([...referenceAccuracyRows("parakeet"), [`Speed (${device.toUpperCase()})`, speed.label, null, speed.hint]]);
+  return engineMetricsHtml([...referenceAccuracyRows("parakeet"), [`Speed (${device.toUpperCase()})`, speed.label, speed.bar, speed.hint]]);
 }
 
-// Both speed bars share one scale; the API reference fills 80 %.
+// All speed bars share a 100× real-time scale, including the API reference.
 function speedBarPercent(speed) {
-  return Math.min(100, Math.round(speed / TRANSCRIBE_SPEED * 80));
+  return Math.max(0, Math.min(100, speed));
 }
 
 function engineMetricsHtml(rows) {
-  return `<div class="engine-metrics">${rows.map(([label, value, width, hint]) => `<div class="engine-metric-row"><div class="engine-metric-labels"><span>${label}</span><strong${hint ? ` title="${esc(hint)}"` : ""}>${value}</strong></div>${width === null ? "" : `<div class="engine-bar-track"><div class="engine-bar-fill" style="width: ${width}%;"></div></div>`}</div>`).join("")}</div>`;
+  return `<div class="engine-metrics">${rows.map(([label, value, width, hint]) => `<div class="engine-metric-row"><div class="engine-metric-labels"><span>${label}</span><strong${hint ? ` title="${esc(hint)}"` : ""}>${value}</strong></div>${width === null ? "" : `<div class="engine-bar-track" aria-hidden="true"><div class="engine-bar-fill${Array.isArray(width) ? " is-range" : ""}" style="width: ${Array.isArray(width) ? width[1] - width[0] : width}%;${Array.isArray(width) ? ` margin-left: ${width[0]}%;` : ""}"></div></div>`}</div>`).join("")}</div>`;
 }
 
 function processingSpeedsHtml(settings) {
@@ -735,7 +735,7 @@ function processingSpeedsHtml(settings) {
   return `<div class="processing-speeds" data-processing-speeds>${["cpu", "gpu"].map(device => {
     const speed = parakeetSpeed(model, device);
     return `<span class="processing-speed${(settings.parakeetDevice === "gpu" ? "gpu" : "cpu") === device ? " is-selected" : ""}" title="${esc(speed.hint)}"><span>${device.toUpperCase()}</span><strong>${speed.label}</strong></span>`;
-  }).join("")}</div>`;
+  }).join("")}<span class="processing-speed-label">(Speed)</span></div>`;
 }
 
 function engineLanguageHtml() {

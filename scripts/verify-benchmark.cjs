@@ -39,6 +39,7 @@ app.whenReady().then(async()=>{
   assert.match(await js("document.querySelector('[data-processing-speeds]').textContent"),/CPU.*5–35×.*GPU.*50–100×/);
   assert.match(await js("document.querySelector('[data-stt-select=parakeet] .engine-info-view').textContent"),/95%.*WER.*5,1%/);
   assert.match(await js("document.querySelector('[data-stt-select=openai] .engine-info-view').textContent"),/96%.*WER.*3,6%/);
+  assert.deepEqual(await js("(()=>{const bar=document.querySelector('[data-stt-select=parakeet] .engine-metric-row:last-child .engine-bar-fill');return {range:bar.classList.contains('is-range'),width:bar.style.width,start:bar.style.marginLeft};})()"),{range:true,width:"30%",start:"5%"});
   await js("document.querySelector('#api-key').value='unsaved-benchmark-input';true");
   // The actual startup timer fires without dictation or a manual measurement action.
   await until("state.desk.settings.parakeet.speeds?.cpu?.state==='measuring'");
@@ -57,12 +58,14 @@ app.whenReady().then(async()=>{
   complete();await until("state.desk.settings.parakeet.speeds?.cpu?.state==='measured'");
   assert.match(await js("document.querySelector('[data-processing-speeds]').textContent"),/CPU.*10,0×.*GPU.*50–100×/);
   assert.match(await js("document.querySelector('[data-stt-select=parakeet] .engine-info-view').textContent"),/10,0×/);
+  assert.equal(await js("document.querySelector('[data-stt-select=parakeet] .engine-metric-row:last-child .engine-bar-fill').style.width"),"10%");
   assert.equal(await js("document.querySelector('#api-key').value"),"unsaved-benchmark-input");
   await api.actions["parakeet.device.switch"]({device:"gpu",confirmed:true,install:true});
   await js("load()");await until("state.desk.settings.parakeet.speeds?.gpu?.state==='measuring'");
   complete();await until("state.desk.settings.parakeet.speeds?.gpu?.state==='measured'");
   assert.match(await js("document.querySelector('[data-processing-speeds]').textContent"),/CPU.*10,0×.*GPU.*100,0×/);
   assert.match(await js("document.querySelector('[data-stt-select=parakeet] .engine-info-view').textContent"),/100,0×/);
+  assert.equal(await js("document.querySelector('[data-stt-select=parakeet] .engine-metric-row:last-child .engine-bar-fill').style.width"),"100%");
   assert.equal(api.store.snapshot().history.length,0);
   assert.equal(api.store.getSettings().parakeetDevice,"gpu");
   const cache=JSON.parse(fs.readFileSync(path.join(app.getPath("userData"),"speech-speed.json"),"utf8"));
@@ -72,6 +75,8 @@ app.whenReady().then(async()=>{
    await js(`document.documentElement.dataset.theme='${theme}';render();document.querySelector('main').scrollTop=0;new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))`);
    const boxes=await js("[...document.querySelectorAll('.engine-info-view')].map(el=>({overflow:el.scrollHeight>el.clientHeight+1,width:el.getBoundingClientRect().width}))");
    assert.ok(boxes.every(box=>!box.overflow));
+   const label=await js("(()=>{const label=document.querySelector('.processing-speed-label'),gpu=document.querySelectorAll('.processing-speed')[1],row=label.parentElement;return {text:label.textContent,color:getComputedStyle(label).color,multilingual:getComputedStyle(document.querySelector('.engine-multilingual')).color,sameLine:Math.abs(label.getBoundingClientRect().top-gpu.getBoundingClientRect().top)<3,overflow:row.scrollWidth>row.clientWidth+1};})()");
+   assert.equal(label.text,"(Speed)");assert.equal(label.color,label.multilingual);assert.equal(label.sameLine,true);assert.equal(label.overflow,false);
    fs.writeFileSync(path.join(evidence,`measured-${theme}-${width}.png`),(await win.webContents.capturePage()).toPNG());
   }
   await api.stop();win.destroy();

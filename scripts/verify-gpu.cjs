@@ -116,13 +116,14 @@ app.whenReady().then(async () => {
     assert.match(await js("document.querySelector('[data-stt-select=parakeet] .engine-info-view').textContent"),/On your GPU/);
     assert.match(await js("document.querySelector('[data-stt-select=parakeet] .engine-info-view').textContent"),/Speed \(GPU\)/);
     assert.match(await js("document.querySelector('[data-stt-select=parakeet] .engine-info-view').textContent"),/84,2×/);
-    assert.equal(await js("document.querySelector('[data-stt-select=parakeet] .engine-metric-row:last-child .engine-bar-fill')"),null);
+    assert.equal(await js("document.querySelector('[data-stt-select=parakeet] .engine-metric-row:last-child .engine-bar-fill').style.width"),"84.2%");
     assert.equal(await js("getComputedStyle(document.querySelector('[data-gpu-toggle]')).backgroundColor"),"rgb(240, 242, 236)");
     assert.match(await js("document.querySelector('[data-processing-speeds]').textContent"),/CPU.*5,9×.*GPU.*84,2×/);
     await js("state.sttInfoParakeet=true;render();document.querySelector('[data-stt-select=parakeet]').scrollIntoView({block:'center'});document.querySelector('#api-key').value='unsaved-synthetic-value'");
     win.webContents.send("model-install-progress", {device:"gpu",installed:true,state:"ready",speeds:{cpu:{speedX:5.9,estimated:false,state:"measured"},gpu:{speedX:103.4,estimated:false,state:"measured"}}});
     await until("state.desk.settings.parakeet.speeds?.gpu?.speedX===103.4");
     assert.match(await js("document.querySelector('[data-stt-select=parakeet] .engine-info-view').textContent"),/103,4×/);
+    assert.equal(await js("document.querySelector('[data-stt-select=parakeet] .engine-metric-row:last-child .engine-bar-fill').style.width"),"100%");
     assert.match(await js("document.querySelector('[data-processing-speeds]').textContent"),/CPU.*5,9×.*GPU.*103,4×/);
     assert.equal(await js("document.querySelector('#api-key').value"),"unsaved-synthetic-value");
     await screenshot("gpu-info-dark.png");
