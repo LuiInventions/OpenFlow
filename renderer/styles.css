@@ -1,15 +1,15 @@
 :root {
   color-scheme: light;
-  --sand-50: #fcfcfb;
-  --sand-100: #faf9f7;
-  --sand-500: #f5f4f0;
-  --sand-600: #eeebe3;
-  --sand-700: #c5c0b3;
-  --vast-500: #878683;
-  --vast-600: #71716e;
-  --vast-800: #464544;
-  --vast-900: #30302f;
-  --vast-950: #1a1a1a;
+  --sand-50: #fcfcfd;
+  --sand-100: #fafbfc;
+  --sand-500: #f7f8fa;
+  --sand-600: #e9ebef;
+  --sand-700: #c8cdd4;
+  --vast-500: #818791;
+  --vast-600: #686e78;
+  --vast-800: #424750;
+  --vast-900: #2e3239;
+  --vast-950: #1c1e23;
   --pure-white: #ffffff;
   --green-50: #ecfdf5;
   --green-600: #059669;

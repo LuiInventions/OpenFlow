@@ -60,7 +60,7 @@ app.whenReady().then(async () => {
     assert.equal(await js("PARAKEET_CPU_SPEED"),5.9);
     assert.equal(await js("TRANSCRIBE_SPEED"),26.0);
     assert.equal(await js("Math.abs(PARAKEET_GPU_SPEED - [6/.087,30/.305,60/.628].sort((a,b)=>a-b)[1]) < 1e-10"),true);
-    assert.equal(await js("getComputedStyle(document.querySelector('[data-gpu-toggle]')).backgroundColor"),"rgb(240, 242, 236)");
+    assert.equal(await js("getComputedStyle(document.querySelector('[data-gpu-toggle]')).backgroundColor"),"rgb(0, 0, 0)");
     assert.equal(await js("document.querySelector('[data-gpu-toggle]').disabled"),true);
     assert.equal(await js("document.querySelector('[data-gpu-recheck]') === null"),true);
     assert.equal(await js("document.querySelector('.gpu-switch-row').textContent.includes('Graphics memory')"),false);
@@ -117,7 +117,7 @@ app.whenReady().then(async () => {
     assert.match(await js("document.querySelector('[data-stt-select=parakeet] .engine-info-view').textContent"),/Speed \(GPU\)/);
     assert.match(await js("document.querySelector('[data-stt-select=parakeet] .engine-info-view').textContent"),/95,5×/);
     assert.equal(await js("document.querySelector('[data-stt-select=parakeet] .engine-metric-row:last-child .engine-bar-fill').style.width"),"100%");
-    assert.equal(await js("getComputedStyle(document.querySelector('[data-gpu-toggle]')).backgroundColor"),"rgb(240, 242, 236)");
+    assert.equal(await js("getComputedStyle(document.querySelector('[data-gpu-toggle]')).backgroundColor"),"rgb(0, 0, 0)");
     assert.match(await js("document.querySelector('[data-processing-speeds]').textContent"),/CPU.*5,9×.*GPU.*95,5×/);
     await js("state.sttInfoParakeet=true;render();document.querySelector('[data-stt-select=parakeet]').scrollIntoView({block:'center'});document.querySelector('#api-key').value='unsaved-synthetic-value'");
     win.webContents.send("model-install-progress", {device:"gpu",installed:true,state:"ready",speedX:103.4});
@@ -153,7 +153,7 @@ app.whenReady().then(async () => {
     await js("document.querySelector('[data-gpu-close]').click();document.documentElement.dataset.theme='light';document.querySelector('[data-gpu-toggle]').scrollIntoView({block:'center'})");
     await pause(200);
     await screenshot("available-light.png");
-    assert.equal(await js("getComputedStyle(document.querySelector('[data-gpu-toggle]')).backgroundColor"),"rgb(240, 242, 236)");
+    assert.equal(await js("getComputedStyle(document.querySelector('[data-gpu-toggle]')).backgroundColor"),"rgb(0, 0, 0)");
     assert.equal(await js("document.querySelector('[data-gpu-toggle]').getAttribute('aria-checked')"),"false");
     fs.writeFileSync(path.join(evidence,"result.json"),JSON.stringify({verified:true,calls,checks:["disabled without GPU","confirmation before detection","cancel without side effects","download preview before installation","install and GPU load","confirmation before CPU switch","failed download retains CPU"]},null,2));
     console.log("GPU UI + IPC verified: detection, confirmation both ways, preview, install, rollback.");

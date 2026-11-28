@@ -1,16 +1,16 @@
-/* Original pre-theme Light palette from 1.5.36, shared by every window. */
+/* Soft, nearly white neutrals shared by every Light-mode window. */
 :root[data-theme="light"] {
   color-scheme: light;
-  --sand-50: #fcfcfb;
-  --sand-100: #faf9f7;
-  --sand-500: #f5f4f0;
-  --sand-600: #eeebe3;
-  --sand-700: #c5c0b3;
-  --vast-500: #878683;
-  --vast-600: #71716e;
-  --vast-800: #464544;
-  --vast-900: #30302f;
-  --vast-950: #1a1a1a;
+  --sand-50: #fcfcfd;
+  --sand-100: #fafbfc;
+  --sand-500: #f7f8fa;
+  --sand-600: #e9ebef;
+  --sand-700: #c8cdd4;
+  --vast-500: #818791;
+  --vast-600: #686e78;
+  --vast-800: #424750;
+  --vast-900: #2e3239;
+  --vast-950: #1c1e23;
   --pure-white: #ffffff;
   --green-50: #ecfdf5;
   --green-600: #059669;
@@ -92,6 +92,16 @@
 :root[data-theme="dark"] .format-bar button.is-on { background: #383b37; }
 :root[data-theme="dark"] .format-bar button.is-on:hover { background: #4b4f47; }
 
-/* CPU and GPU are two destinations: keep one neutral white appearance. */
-:root[data-theme] .gpu-switch-row .switch-btn[data-gpu-toggle] { background: #f0f2ec; border-color: #c3c7be; }
-:root[data-theme] .gpu-switch-row .switch-btn[data-gpu-toggle] .switch-thumb { background: #1b1d19; }
+/* CPU and GPU share a black track and white thumb in both themes. */
+:root[data-theme] .gpu-switch-row .switch-btn[data-gpu-toggle] { background: #000; border-color: #000; }
+:root[data-theme] .gpu-switch-row .switch-btn[data-gpu-toggle]:disabled { opacity: 1; }
+:root[data-theme] .gpu-switch-row .switch-btn[data-gpu-toggle] .switch-thumb { background: #fff; }
+
+/* Keep the two settings dropdowns black, including their expanded menus. */
+:root[data-theme] .settings-select-trigger,
+:root[data-theme] .settings-select-trigger:hover,
+:root[data-theme] .settings-select-trigger[aria-expanded="true"] { background: #000; color: #fff; }
+:root[data-theme] .settings-select-trigger > svg { color: #fff; }
+:root[data-theme] .settings-select-menu { background: #000; color: #fff; border-color: #303030; }
+:root[data-theme] .settings-select-menu [role="option"]:hover,
+:root[data-theme] .settings-select-menu [role="option"].is-highlighted { background: #252525; }
