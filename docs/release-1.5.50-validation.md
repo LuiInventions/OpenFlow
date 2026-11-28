@@ -1,4 +1,4 @@
-# OpenFlow 1.5.49 validation
+# OpenFlow 1.5.50 validation
 
 Based on published v1.5.48, cloned into a fresh directory from GitHub.
 
@@ -19,8 +19,12 @@ now expect the requested black track. An isolated renderer inspection confirms
 black tracks/white thumbs in all four theme/device combinations, black dropdown
 triggers and expanded menus in both themes, and the restored description.
 Screenshots were visually inspected, including expanded Light-mode menus.
+The key integration check now waits for the restored controls after a simulated
+persistence failure. This removes a CI race between clearing the busy flag and
+the subsequent snapshot/render; its error-recovery assertions remain intact.
 
 Local Electron checks use existing dependencies and --no-sandbox in the managed
 Windows environment. The release workflow performs a fresh npm ci, repeats its
 required checks, builds both installers and validates packaged files, update
 metadata and checksums. The release retains the same five-file asset set.
+

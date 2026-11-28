@@ -44,7 +44,7 @@ app.whenReady().then(async()=>{
     await js("document.querySelector('#api-key').value='sk-openflow-synthetic-a';document.querySelector('#api-key').dispatchEvent(new Event('input'));document.querySelector('#api-key').dispatchEvent(new Event('change'))");
     await pause(60);assert.equal(api.keyWrites.length,0,"Typing/blur must not save without Save Key or Enter");
     api.failNextKeyChange();await js("document.querySelector('#save-key').click()");
-    await until("!state.apiKeyBusy && Boolean(state.apiKeyError)");
+    await until("!state.apiKeyBusy && Boolean(state.apiKeyError) && !document.querySelector('#save-key').disabled");
     assert.equal(fs.existsSync(api.keyPath()),false);
     assert.equal(await js("!document.querySelector('#save-key').disabled && document.querySelector('#api-key').value==='sk-openflow-synthetic-a'"),true);
     await js("document.querySelector('#save-key').click();saveApiKey()");
@@ -75,7 +75,7 @@ app.whenReady().then(async()=>{
       win.showInactive();await pause(100);fs.writeFileSync(path.join(evidence,`saved-key-${theme}-${width}.png`),(await win.webContents.capturePage()).toPNG());win.hide();
     }
     api.failNextKeyChange();await js("document.querySelector('#remove-key').click()");
-    await until("!state.apiKeyBusy && Boolean(state.apiKeyError)");
+    await until("!state.apiKeyBusy && Boolean(state.apiKeyError) && !document.querySelector('#remove-key').disabled && document.querySelector('#save-key').textContent==='Saved'");
     assert.equal(fs.existsSync(api.keyPath()),true);
     assert.equal(await js("state.desk.settings.hasKey && !document.querySelector('#remove-key').disabled && document.querySelector('#save-key').textContent==='Saved'"),true);
     await js("document.querySelector('#remove-key').click();removeApiKey()");
