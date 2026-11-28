@@ -1,0 +1,21 @@
+{
+  "revision": "openflow-speech-speed-v1",
+  "sampleRate": 16000,
+  "files": [
+    {
+      "name": "speech-10s.wav",
+      "durationSeconds": 10,
+      "sha256": "8c1835588c9902ba7cc9fece03bcc5c3df75cc8868c426caf1bc800e3019715f"
+    },
+    {
+      "name": "speech-30s.wav",
+      "durationSeconds": 30,
+      "sha256": "54e3d6ae7e6c3b1cf0d71125cf27f5a3ff741631a75b1bdf16706099b68870ef"
+    },
+    {
+      "name": "speech-60s.wav",
+      "durationSeconds": 60,
+      "sha256": "88318acc4e65cf012034c6bba96f8aece90407ce234b4c023c23c506e30dc4b3"
+    }
+  ]
+}

@@ -42,12 +42,38 @@ installing/loading. Download rows update in place. Progress dialogs end below
 their active file boxes, without a pause action or dictation reminder. Optional runtime files remain
 outside the app/setup.
 
-Settings and model Info use fixed benchmark references: CPU **5.9×**, GPU FP32
-**95.5×**, GPT-Transcribe **26.0×** real time. CPU and API values are unchanged.
-GPU is the median of the supplied sample ratios: `6 / 0.087`, `30 / 0.305`,
-`60 / 0.628` = **95.54140127388536×**. GPU Info includes its speed bar, using the
-existing scale and a 100% maximum. No individual performance benchmark runs on
-users' machines and no speed cache is read or written. Actual hardware can differ.
+Settings and Parakeet Info show automatic measurements for this PC. On each new
+app version, installed CPU and GPU models process bundled 10, 30 and 60 second
+speech WAV files while OpenFlow is idle. A separate low-priority worker uses the
+same model/configuration as dictation. Model loading and an actual speech warm-up
+are excluded; each timed call includes the normal worker IPC. The displayed value
+is the median of the three ratios (audio seconds / processing seconds), not an
+average of elapsed durations. Transcripts are discarded and never enter history,
+notes, paste or OpenAI requests. No microphone recording is needed.
+
+The per-device `speech-speed.json` cache is keyed by app version, CPU/thread
+configuration, model file identities, audio fixture revision, and (for GPU) card,
+driver and runtime build. Same-version restarts reuse matching results. Installing
+a model later queues its measurement. Dictation, voice-note sessions and device
+switches cancel an active measurement; it retries when OpenFlow is idle. One
+recognizer allocation is used at a time and the selected engine is restored after
+the check. Failure retains an estimate and retries without changing the device.
+
+Until measured, CPU displays **approximately 5–35×** and GPU **50–100×**. These
+are indicative reference spans, not universal hardware minima/maxima or caps.
+CPU references include OpenFlow's earlier 5.9× sample and published ONNX CPU
+results around 31–35×. CUDA references include 57.5× on T4, 91.4× on RTX and the
+earlier local GTX 1080 sample. TensorRT/batched throughput is not used because
+OpenFlow uses unbatched CUDA inference. Measured values may exceed the span.
+- [ONNX CPU/CUDA benchmark methods and results](https://github.com/istupakov/onnx-asr/blob/main/docs/benchmarks.md)
+
+GPT-Transcribe retains its separate 26× API reference; no API benchmark is run.
+Accuracy references use six common Open ASR language scores (DE, FR, IT, ES, PT,
+NL), median WER 5.065% for the Parakeet base-model entry and 3.610% for
+gpt-transcribe. Info shows WER 5.1% / 3.6% and rounded `100 - WER` reference
+scores 95% / 96%, with tooltips explaining their scope. These are not independent
+CPU/GPU accuracy measurements or an all-language evaluation.
+- [Open ASR Leaderboard](https://huggingface.co/spaces/hf-audio/open_asr_leaderboard)
 
 Each recognizer lives in a child process, including CPU. A switch stops the old
 process before loading the new one, releasing native RAM/VRAM. Active recordings

@@ -42,7 +42,7 @@ app.whenReady().then(async () => {
       downloadProgress = {phase:"complete",percent:100,activeFiles:[]};
       installing = false; if (fail) throw new Error("Synthetic interrupted download"); installed = true;
     };
-    parakeet.getStatus = () => ({ device:currentDevice,installed:true,state:"ready",switching:false,speedX:currentDevice === "gpu" ? 84.2 : null,speeds:{cpu:{speedX:5.9,estimated:true},gpu:installed?{speedX:84.2,estimated:true}:null} });
+    parakeet.getStatus = () => ({ device:currentDevice,installed:true,state:"ready",switching:false,speeds:{cpu:{speedX:5.9,estimated:false,state:"measured"},gpu:installed?{speedX:84.2,estimated:false,state:"measured"}:null} });
     parakeet.isModelInstalled = () => true;
     parakeet.switchDevice = async d => { calls.push(`switch:${d}`); await pause(600); currentDevice = d; };
     await assert.rejects(api.actions["parakeet.device.switch"]({device:"gpu"}), /confirm/);
@@ -57,9 +57,9 @@ app.whenReady().then(async () => {
     async function until(expression) { for(let n=0;n<150;n++){if(await js(expression))return;await pause(20);}throw new Error(`Timed out: ${expression}`); }
     await until("Boolean(state.desk)");
     await js("state.view='settings';render()");
-    assert.equal(await js("PARAKEET_CPU_SPEED"),5.9);
+    assert.equal(await js("PARAKEET_SPEED_RANGES.cpu.join('-')"),"5-35");
     assert.equal(await js("TRANSCRIBE_SPEED"),26.0);
-    assert.equal(await js("Math.abs(PARAKEET_GPU_SPEED - [6/.087,30/.305,60/.628].sort((a,b)=>a-b)[1]) < 1e-10"),true);
+    assert.equal(await js("PARAKEET_SPEED_RANGES.gpu.join('-')"),"50-100");
     assert.equal(await js("getComputedStyle(document.querySelector('[data-gpu-toggle]')).backgroundColor"),"rgb(240, 242, 236)");
     assert.equal(await js("document.querySelector('[data-gpu-toggle]').disabled"),true);
     assert.equal(await js("document.querySelector('[data-gpu-recheck]') === null"),true);
@@ -115,15 +115,15 @@ app.whenReady().then(async () => {
     assert.equal(api.store.getSettings().parakeetDevice,"gpu");
     assert.match(await js("document.querySelector('[data-stt-select=parakeet] .engine-info-view').textContent"),/On your GPU/);
     assert.match(await js("document.querySelector('[data-stt-select=parakeet] .engine-info-view').textContent"),/Speed \(GPU\)/);
-    assert.match(await js("document.querySelector('[data-stt-select=parakeet] .engine-info-view').textContent"),/95,5×/);
-    assert.equal(await js("document.querySelector('[data-stt-select=parakeet] .engine-metric-row:last-child .engine-bar-fill').style.width"),"100%");
+    assert.match(await js("document.querySelector('[data-stt-select=parakeet] .engine-info-view').textContent"),/84,2×/);
+    assert.equal(await js("document.querySelector('[data-stt-select=parakeet] .engine-metric-row:last-child .engine-bar-fill')"),null);
     assert.equal(await js("getComputedStyle(document.querySelector('[data-gpu-toggle]')).backgroundColor"),"rgb(240, 242, 236)");
-    assert.match(await js("document.querySelector('[data-processing-speeds]').textContent"),/CPU.*5,9×.*GPU.*95,5×/);
+    assert.match(await js("document.querySelector('[data-processing-speeds]').textContent"),/CPU.*5,9×.*GPU.*84,2×/);
     await js("state.sttInfoParakeet=true;render();document.querySelector('[data-stt-select=parakeet]').scrollIntoView({block:'center'});document.querySelector('#api-key').value='unsaved-synthetic-value'");
-    win.webContents.send("model-install-progress", {device:"gpu",installed:true,state:"ready",speedX:103.4});
-    await until("state.desk.settings.parakeet.speedX===103.4");
-    assert.match(await js("document.querySelector('[data-stt-select=parakeet] .engine-info-view').textContent"),/95,5×/);
-    assert.match(await js("document.querySelector('[data-processing-speeds]').textContent"),/CPU.*5,9×.*GPU.*95,5×/);
+    win.webContents.send("model-install-progress", {device:"gpu",installed:true,state:"ready",speeds:{cpu:{speedX:5.9,estimated:false,state:"measured"},gpu:{speedX:103.4,estimated:false,state:"measured"}}});
+    await until("state.desk.settings.parakeet.speeds?.gpu?.speedX===103.4");
+    assert.match(await js("document.querySelector('[data-stt-select=parakeet] .engine-info-view').textContent"),/103,4×/);
+    assert.match(await js("document.querySelector('[data-processing-speeds]').textContent"),/CPU.*5,9×.*GPU.*103,4×/);
     assert.equal(await js("document.querySelector('#api-key').value"),"unsaved-synthetic-value");
     await screenshot("gpu-info-dark.png");
     assert.deepEqual(calls,["plan","install","switch:gpu"]);

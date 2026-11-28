@@ -692,13 +692,34 @@ function modelProgressHtml(model, onboarding = false) {
   return `<div class="model-progress" data-model-progress${visible ? "" : " hidden"}><div class="model-progress-track" role="progressbar" aria-label="Parakeet model download" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${percent}"><span data-model-progress-fill style="width:${percent}%"></span></div><span class="model-progress-text" data-model-progress-text role="status">${esc(text)}</span></div>`;
 }
 
-// Accuracy: 100 - avg. WER on the Open ASR Leaderboard (parakeet-tdt-0.6b-v3: 6.34 %).
-// Speech-to-text speed values shown in the model details.
-const PARAKEET_CPU_SPEED = 5.9;
-// Median of the supplied FP32 real-time factors: 6/.087, 30/.305, 60/.628.
-const PARAKEET_GPU_SPEED = 60 / 0.628;
+// Reference language medians, not a device-specific accuracy measurement.
+// Open ASR multilingual table: DE, FR, IT, ES, PT, NL (2026-11-28).
+const SPEECH_WER_REFERENCE = { parakeet: 5.065, openai: 3.610 };
+const PARAKEET_SPEED_RANGES = { cpu: [5, 35], gpu: [50, 100] };
 const TRANSCRIBE_SPEED = 26.0;
 const speedLabel = value => `${value.toFixed(1).replace(".", ",")}\u00d7`;
+
+function referenceAccuracyRows(engine) {
+  const wer = SPEECH_WER_REFERENCE[engine];
+  const hint = "Reference: six-language Open ASR median. Accuracy is 100 minus WER, a reference score, not a measurement of this device. Parakeet uses the base-model reference, not separate CPU/GPU evaluations.";
+  return [["Accuracy (ref.)", `${Math.round(100 - wer)}%`, Math.round(100 - wer), hint], ["WER (ref.)", `${wer.toFixed(1).replace(".", ",")}%`, null, hint]];
+}
+
+function parakeetSpeed(model, device) {
+  const result = model.speeds?.[device];
+  if (result?.state === "measured" && result.estimated === false && Number.isFinite(result.speedX) && result.speedX > 0) {
+    return { label: speedLabel(result.speedX), hint: "Measured on this PC: median of audio duration / processing time for the bundled 10, 30 and 60 second speech files. Model loading and warm-up excluded." };
+  }
+  if (result?.state === "measuring") return { label: "Measuring…", hint: "Automatic local speed check in progress. Your recordings take priority." };
+  const range = PARAKEET_SPEED_RANGES[device];
+  return { label: `≈${range[0]}–${range[1]}×`, hint: "Indicative reference range, not hardware limits. Actual speed can be outside this range. An automatic local check replaces it once the model is installed and OpenFlow is idle." };
+}
+
+function parakeetMetricsHtml(model) {
+  const device = model.device === "gpu" ? "gpu" : "cpu";
+  const speed = parakeetSpeed(model, device);
+  return engineMetricsHtml([...referenceAccuracyRows("parakeet"), [`Speed (${device.toUpperCase()})`, speed.label, null, speed.hint]]);
+}
 
 // Both speed bars share one scale; the API reference fills 80 %.
 function speedBarPercent(speed) {
@@ -710,8 +731,11 @@ function engineMetricsHtml(rows) {
 }
 
 function processingSpeedsHtml(settings) {
-  const hint = "Benchmark reference: times faster than real time. Actual speed depends on hardware.";
-  return `<div class="processing-speeds" data-processing-speeds title="${hint}"><span class="processing-speed${settings.parakeetDevice !== "gpu" ? " is-selected" : ""}"><span>CPU</span><strong>${speedLabel(PARAKEET_CPU_SPEED)}</strong></span><span class="processing-speed${settings.parakeetDevice === "gpu" ? " is-selected" : ""}"><span>GPU</span><strong>${speedLabel(PARAKEET_GPU_SPEED)}</strong></span></div>`;
+  const model = settings.parakeet || {};
+  return `<div class="processing-speeds" data-processing-speeds>${["cpu", "gpu"].map(device => {
+    const speed = parakeetSpeed(model, device);
+    return `<span class="processing-speed${(settings.parakeetDevice === "gpu" ? "gpu" : "cpu") === device ? " is-selected" : ""}" title="${esc(speed.hint)}"><span>${device.toUpperCase()}</span><strong>${speed.label}</strong></span>`;
+  }).join("")}</div>`;
 }
 
 function engineLanguageHtml() {
@@ -722,14 +746,11 @@ function engineLanguageHtml() {
 // downloads the model after confirmation.
 function parakeetCardHtml(sttEngine, onboarding = false) {
   const model = state.desk?.settings?.parakeet || {};
-  const onGpu = model.device === "gpu";
-  const speed = onGpu ? PARAKEET_GPU_SPEED : PARAKEET_CPU_SPEED;
-  const speedMetric = [onGpu ? "Speed (GPU)" : "Speed (CPU)", speedLabel(speed), speedBarPercent(speed), "Benchmark reference: times faster than real time."];
   // Parakeet only counts as chosen once its model is downloaded or downloading.
   const isChecked = sttEngine === "parakeet" && Boolean(model.installed || model.downloading);
   const isPinned = Boolean(state.sttInfoParakeet);
   const controls = active => `<div class="engine-actions">${onboarding ? parakeetDownloadButton(model) : ""}${selectedCheckHtml(isChecked)}<button type="button" class="engine-info-btn${active ? " active" : ""}" data-stt-info="parakeet" title="${active ? "Close details" : "Model details"}" aria-label="${active ? "Close details" : "Model details"}">${sttInfoIcon(active)}</button></div>`;
-  return `<div role="radio" tabindex="0" class="engine-option${isPinned ? " is-pinned" : ""}" data-stt-select="parakeet" aria-checked="${isChecked ? "true" : "false"}"><div class="engine-normal-view"><div class="engine-head"><strong>Parakeet v3 <span class="engine-subtitle">(Open-Source)</span></strong>${controls(false)}</div><p>${model.installed ? "Free, private dictation on your PC." : "Free offline dictation. Download the model to get started."}</p>${engineLanguageHtml()}</div><div class="engine-info-view"><div class="engine-info-head"><div class="engine-info-meta"><strong class="engine-info-title">Parakeet v3</strong><span class="engine-info-tagline">${model.device === "gpu" ? "On your GPU · 2.4 GB" : "On your CPU · 640 MB"}</span></div>${controls(true)}</div>${engineMetricsHtml([["Accuracy", "94%", 94], speedMetric])}</div>${modelProgressHtml(model, onboarding)}</div>`;
+  return `<div role="radio" tabindex="0" class="engine-option${isPinned ? " is-pinned" : ""}" data-stt-select="parakeet" aria-checked="${isChecked ? "true" : "false"}"><div class="engine-normal-view"><div class="engine-head"><strong>Parakeet v3 <span class="engine-subtitle">(Open-Source)</span></strong>${controls(false)}</div><p>${model.installed ? "Free, private dictation on your PC." : "Free offline dictation. Download the model to get started."}</p>${engineLanguageHtml()}</div><div class="engine-info-view"><div class="engine-info-head"><div class="engine-info-meta"><strong class="engine-info-title">Parakeet v3</strong><span class="engine-info-tagline">${model.device === "gpu" ? "On your GPU · 2.4 GB" : "On your CPU · 640 MB"}</span></div>${controls(true)}</div>${parakeetMetricsHtml(model)}</div>${modelProgressHtml(model, onboarding)}</div>`;
 }
 
 function sttCardsHtml(sttEngine, onboarding = false) {
@@ -751,6 +772,8 @@ function paintModelProgress(model) {
     });
     const progress = card.querySelector('[data-model-progress]');
     if (progress) progress.outerHTML = modelProgressHtml(model, Boolean(card.closest("#onboarding")));
+    const metrics = card.querySelector(".engine-metrics");
+    if (metrics) metrics.outerHTML = parakeetMetricsHtml(model);
     card.closest('.engine-grid')?.classList.toggle('has-model-progress', Boolean(model.downloading || (model.progress?.error && !model.installed)));
   });
   if (previousDevice !== model.device) document.querySelectorAll('[data-stt-select="parakeet"]').forEach(card => {
@@ -763,7 +786,7 @@ function paintModelProgress(model) {
 function openaiCardHtml(sttEngine) {
   const isChecked = sttEngine === "openai";
   const isPinned = Boolean(state.sttInfoOpenai);
-  return `<div role="radio" tabindex="0" class="engine-option${isPinned ? " is-pinned" : ""}" data-stt-select="openai" aria-checked="${isChecked ? "true" : "false"}"><div class="engine-normal-view"><div class="engine-head"><strong>gpt-transcribe</strong><div class="engine-actions">${selectedCheckHtml(isChecked)}<button type="button" class="engine-info-btn" data-stt-info="openai" title="Model details" aria-label="Model details">${sttInfoIcon(false)}</button></div></div><p>Uses OpenAI gpt-transcribe with your personal API key.</p>${engineLanguageHtml()}</div><div class="engine-info-view"><div class="engine-info-head"><div class="engine-info-meta"><strong class="engine-info-title">gpt-transcribe</strong><span class="engine-info-tagline">Automatic AI error correction</span></div><div class="engine-actions">${selectedCheckHtml(isChecked)}<button type="button" class="engine-info-btn active" data-stt-info="openai" title="Close details" aria-label="Close details">${sttInfoIcon(true)}</button></div></div>${engineMetricsHtml([["Accuracy", "93%", 93], ["Speed (API)", speedLabel(TRANSCRIBE_SPEED), speedBarPercent(TRANSCRIBE_SPEED)]])}</div></div>`;
+  return `<div role="radio" tabindex="0" class="engine-option${isPinned ? " is-pinned" : ""}" data-stt-select="openai" aria-checked="${isChecked ? "true" : "false"}"><div class="engine-normal-view"><div class="engine-head"><strong>gpt-transcribe</strong><div class="engine-actions">${selectedCheckHtml(isChecked)}<button type="button" class="engine-info-btn" data-stt-info="openai" title="Model details" aria-label="Model details">${sttInfoIcon(false)}</button></div></div><p>Uses OpenAI gpt-transcribe with your personal API key.</p>${engineLanguageHtml()}</div><div class="engine-info-view"><div class="engine-info-head"><div class="engine-info-meta"><strong class="engine-info-title">gpt-transcribe</strong><span class="engine-info-tagline">Automatic AI error correction</span></div><div class="engine-actions">${selectedCheckHtml(isChecked)}<button type="button" class="engine-info-btn active" data-stt-info="openai" title="Close details" aria-label="Close details">${sttInfoIcon(true)}</button></div></div>${engineMetricsHtml([...referenceAccuracyRows("openai"), ["Speed (API ref.)", speedLabel(TRANSCRIBE_SPEED), speedBarPercent(TRANSCRIBE_SPEED), "API reference; actual speed depends on the service and connection."]])}</div></div>`;
 }
 
 

@@ -5,7 +5,11 @@ const path = require("node:path");
 const os = require("node:os");
 const { downloadFile } = require("./model-download");
 const { createHost } = require("./parakeet-host");
+const { performance } = require("node:perf_hooks");
+const { createHash } = require("node:crypto");
+const { median } = require("./speech-benchmark");
 const gpu = require("./gpu");
+const cpuInfo = os.cpus() || [];
 
 const MODEL_ID = "parakeet-tdt-0.6b-v3";
 const MODEL_REVISION = "ed5d745623472f97cfc2e6c2916ee248798fc5a8";
@@ -48,9 +52,88 @@ let device = "cpu";
 let switching = false;
 let activeTranscriptions = 0;
 let generation = 0;
+let benchmarkJob = null;
+
+function modelConfig(target, userDataPath) {
+  const dir = target === "gpu" ? gpu.modelDir(userDataPath) : resolveModelDir(userDataPath);
+  const suffix = target === "gpu" ? "" : ".int8";
+  const threads = Math.max(1, Math.min(4, Math.floor(cpuInfo.length / 2) || 2));
+  return {
+    featConfig: { sampleRate: 16000, featureDim: 80 },
+    modelConfig: {
+      transducer: Object.fromEntries(["encoder", "decoder", "joiner"].map(part => [part, path.join(dir, `${part}${suffix}.onnx`)])),
+      tokens: path.join(dir, "tokens.txt"), numThreads: threads,
+      provider: target === "gpu" ? "cuda" : "cpu", debug: 0, modelType: "nemo_transducer",
+    },
+  };
+}
+
+function speedIdentity(target, userDataPath) {
+  const config = modelConfig(target, userDataPath);
+  const files = target === "gpu" ? gpu.MODEL_FILES : REQUIRED_FILES;
+  const dir = target === "gpu" ? gpu.modelDir(userDataPath) : resolveModelDir(userDataPath);
+  const card = target === "gpu" ? gpu.status(userDataPath).device : undefined;
+  return {
+    model: target === "gpu" ? "parakeet-v3-fp32" : MODEL_REVISION,
+    cpu: cpuInfo[0]?.model, cores: cpuInfo.length, arch: process.arch,
+    threads: config.modelConfig.numThreads,
+    gpu: target === "gpu" ? { uuid: card?.uuid, name: card?.name, driver: card?.driver, build: card?.build } : undefined,
+    files: files.map(file => { const stat = fs.statSync(path.join(dir, file.name)); return [file.name, stat.size, stat.mtimeMs]; }),
+    fixture: require("./benchmark-audio/manifest.json").revision,
+  };
+}
+
+async function cancelBenchmark() {
+  const job = benchmarkJob;
+  if (!job) return;
+  job.controller.abort();
+  await job.host?.stop();
+  await job.promise?.catch(() => {});
+}
+
+function measureSpeed(target, userDataPath) {
+  if (!["cpu", "gpu"].includes(target)) return Promise.reject(new Error("Invalid speech device"));
+  if (benchmarkJob || switching || activeTranscriptions || installPromise || loadPromise) return Promise.reject(new Error("Speech engine is busy"));
+  const job = { controller: new AbortController(), host: null, promise: null, device: target };
+  benchmarkJob = job;
+  job.promise = (async () => {
+    try {
+      // Use one model allocation at a time, including on 4 GB graphics cards.
+      await stopBackground();
+      job.controller.signal.throwIfAborted();
+      if (target === "cpu" ? !isModelInstalled(userDataPath) : !gpu.status(userDataPath).available || !gpu.status(userDataPath).installed) throw new Error("Model is not installed");
+      const card = gpu.status(userDataPath).device;
+      job.host = createHost(modelConfig(target, userDataPath), target === "gpu" ? path.join(gpu.nativeDir(userDataPath, card.build), "sherpa-onnx.node") : undefined, card?.uuid || card?.index, { background: true });
+      await job.host.ready();
+      const fixtures = require("./benchmark-audio/manifest.json");
+      const warmup = decodeWavPcm16(fs.readFileSync(path.join(__dirname, "benchmark-audio", fixtures.files[0].name)));
+      job.controller.signal.throwIfAborted();
+      await job.host.transcribe(warmup.samples, warmup.sampleRate);
+      const samples = [];
+      for (const fixture of fixtures.files) {
+        job.controller.signal.throwIfAborted();
+        const bytes = fs.readFileSync(path.join(__dirname, "benchmark-audio", fixture.name));
+        if (createHash("sha256").update(bytes).digest("hex") !== fixture.sha256) throw new Error("Invalid speed-check audio");
+        const audio = decodeWavPcm16(bytes);
+        if (audio.sampleRate !== 16000 || audio.samples.length !== fixture.durationSeconds * 16000) throw new Error("Invalid speed-check duration");
+        const start = performance.now();
+        await job.host.transcribe(audio.samples, audio.sampleRate);
+        const elapsedMs = performance.now() - start;
+        samples.push({ durationSeconds: fixture.durationSeconds, elapsedMs, speedX: fixture.durationSeconds * 1000 / elapsedMs });
+      }
+      job.controller.signal.throwIfAborted();
+      return { samples, speedX: median(samples.map(sample => sample.speedX)) };
+    } finally {
+      await job.host?.stop();
+      if (benchmarkJob === job) benchmarkJob = null;
+    }
+  })();
+  return job.promise;
+}
 
 function configureDevice(value) { if (!recognizer && !loadPromise) device = value === "gpu" ? "gpu" : "cpu"; }
 async function switchDevice(next, userDataPath) {
+  await cancelBenchmark();
   if (!["cpu", "gpu"].includes(next)) throw new Error("Invalid speech device.");
   if (switching || activeTranscriptions || installPromise) throw new Error("Please finish the current dictation or model download before switching devices.");
   if (next === device && engineState === "ready") return;
@@ -249,6 +332,7 @@ function decodeWavPcm16(buffer) {
 }
 
 function startBackground(userDataPath) {
+  if (benchmarkJob) return cancelBenchmark().then(() => startBackground(userDataPath));
   if (process.env.OPENFLOW_SMOKE === "1") {
     engineState = "ready";
     return Promise.resolve(null);
@@ -270,25 +354,7 @@ function startBackground(userDataPath) {
       const modelDir = device === "gpu" ? gpu.modelDir(userDataPath) : resolveModelDir(userDataPath);
       activeModelDir = modelDir;
       engineState = "loading";
-      const threads = Math.max(1, Math.min(4, Math.floor((os.cpus() || []).length / 2) || 2));
-      const config = {
-        featConfig: {
-          sampleRate: 16000,
-          featureDim: 80,
-        },
-        modelConfig: {
-          transducer: {
-            encoder: path.join(modelDir, device === "gpu" ? "encoder.onnx" : "encoder.int8.onnx"),
-            decoder: path.join(modelDir, device === "gpu" ? "decoder.onnx" : "decoder.int8.onnx"),
-            joiner: path.join(modelDir, device === "gpu" ? "joiner.onnx" : "joiner.int8.onnx"),
-          },
-          tokens: path.join(modelDir, "tokens.txt"),
-          numThreads: threads,
-          provider: device === "gpu" ? "cuda" : "cpu",
-          debug: 0,
-          modelType: "nemo_transducer",
-        },
-      };
+      const config = modelConfig(device, userDataPath);
       const gpuDevice = gpu.status(userDataPath).device;
       host = createHost(config, device === "gpu" ? path.join(gpu.nativeDir(userDataPath, gpuDevice.build), "sherpa-onnx.node") : undefined, gpuDevice?.uuid || gpuDevice?.index);
       recognizer = host;
@@ -347,6 +413,7 @@ function getStatus(userDataPath) {
     error: lastError,
     progress: downloadProgress,
     downloading: Boolean(installPromise),
+    benchmarking: benchmarkJob?.device || Boolean(benchmarkJob),
   };
 }
 
@@ -367,4 +434,7 @@ module.exports = {
   getStatus,
   switchDevice,
   configureDevice,
+  measureSpeed,
+  cancelBenchmark,
+  speedIdentity,
 };

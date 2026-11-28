@@ -2,7 +2,7 @@
 const { fork } = require("node:child_process");
 const path = require("node:path");
 
-function createHost(config, nativePath, deviceId) {
+function createHost(config, nativePath, deviceId, options = {}) {
   const env = { ...process.env, ELECTRON_RUN_AS_NODE: "1" };
   delete env.NODE_OPTIONS;
   if (nativePath) {
@@ -10,6 +10,9 @@ function createHost(config, nativePath, deviceId) {
     env.CUDA_VISIBLE_DEVICES = String(deviceId ?? 0);
   }
   const child = fork(path.join(__dirname, "parakeet-worker.js"), [], { env, windowsHide: true, stdio: ["ignore", "ignore", "pipe", "ipc"] });
+  if (options.background) {
+    try { const os = require("node:os"); os.setPriority(child.pid, os.constants.priority.PRIORITY_BELOW_NORMAL); } catch {}
+  }
   const pending = new Map();
   let nextId = 0;
   let failure = "";
