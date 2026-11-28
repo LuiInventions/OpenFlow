@@ -350,6 +350,7 @@ function render() {
   if (viewHead) viewHead.hidden = showingEditor;
   view.hidden = showingEditor;
   const main = document.querySelector("main");
+  if (main) main.dataset.view = state.view;
   if (main) main.classList.toggle("is-usage", state.view === "usage" && !showingEditor);
   paintUsageSwitch(viewHead, state.view === "usage" && !showingEditor);
   if (!showingEditor) {
@@ -905,7 +906,7 @@ function gpuSwitchHtml(settings) {
   const gpu = settings.gpu || {};
   const active = settings.parakeetDevice === "gpu";
   const busy = gpu.installing || settings.parakeet?.switching;
-  const help = busy ? "Preparing models · CPU: 640 MB · GPU: 2.4 GB" : "CPU model: 640 MB · GPU model: 2.4 GB";
+  const help = busy ? "Preparing CPU/GPU models…" : "CPU: 640 MB · GPU: 2.4 GB";
   return `<div class="mode-toggle-card improvement-switch-row gpu-switch-row"${!gpu.available ? ` title="${esc(gpu.reason || "No compatible GPU found.")}"` : ""}><div class="improvement-switch-copy mode-toggle-copy"><div class="improvement-switch-heading"><strong>Parakeet Models</strong></div><p id="gpu-device-help">${help}</p>${processingSpeedsHtml(settings)}</div><div class="mode-slider-wrap"><span class="mode-slider-label${!active ? " active" : ""}">CPU</span><button type="button" class="switch-btn" role="switch" data-gpu-toggle aria-label="Use GPU for Parakeet" aria-describedby="gpu-device-help" aria-checked="${active}"${busy || (!gpu.available && !active) ? " disabled" : ""}><span class="switch-thumb"></span></button><span class="mode-slider-label${active ? " active" : ""}">GPU</span></div></div>`;
 }
 

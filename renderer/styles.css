@@ -165,6 +165,14 @@ main {
   background: var(--bg);
 }
 
+main:is([data-view="dictate"], [data-view="settings"]) {
+  scrollbar-width: none;
+}
+
+main:is([data-view="dictate"], [data-view="settings"])::-webkit-scrollbar {
+  display: none;
+}
+
 .view-head {
   position: relative;
   z-index: 4;
