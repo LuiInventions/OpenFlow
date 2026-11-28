@@ -64,7 +64,9 @@ app.whenReady().then(async () => {
     assert.equal(await js("document.querySelector('[data-gpu-toggle]').disabled"),true);
     assert.equal(await js("document.querySelector('[data-gpu-recheck]') === null"),true);
     assert.equal(await js("document.querySelector('.gpu-switch-row').textContent.includes('Graphics memory')"),false);
-    assert.equal(await js("document.querySelector('.gpu-switch-row').textContent.includes('NVIDIA')"),false);
+    assert.equal(await js("document.querySelector('.gpu-switch-row .mode-toggle-copy').textContent.includes('NVIDIA')"),false);
+    assert.equal(await js("getComputedStyle(document.querySelector('.gpu-model-tooltip')).visibility"),"hidden");
+    assert.match(await js("document.querySelector('.gpu-model-tooltip').textContent"),/compatible NVIDIA graphics card/);
     assert.equal(await js("document.querySelector('.gpu-switch-row').getBoundingClientRect().height < 110"),true);
     await js("document.querySelector('[data-gpu-toggle]').scrollIntoView({block:'center'})");
     await screenshot("disabled-dark.png");
