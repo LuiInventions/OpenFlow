@@ -4,7 +4,7 @@ Settings → Notes & Dictation → Parakeet processing selects CPU or GPU. Every
 manual switch requires OK. On first GPU activation, OK performs hardware detection;
 the next dialog lists the engine, NVIDIA libraries, FP32 model and download size.
 Install downloads and verifies them, loads the model, and saves GPU only after a
-successful inference warm-up. Pause retains completed and partial downloads.
+successful inference warm-up. Interrupted setup retains completed and partial downloads.
 
 NVIDIA Windows x64 GPUs with at least 4 GB VRAM are supported. Unrecognized
 architectures, missing drivers and insufficient memory leave GPU disabled and
@@ -34,7 +34,12 @@ Downloads run with at most two transfers concurrently. Extraction is serialized,
 limited to runtime DLLs and licenses, and skips cuDNN 8 training components. Verified
 component receipts let interrupted setup reuse already extracted libraries. Setup
 shows each active file's name, purpose, downloaded size and progress, including
-concurrent transfers, verification and extraction. Optional runtime files remain
+concurrent transfers, verification and extraction. The download heading stays
+stable across parallel transfers, with a smoothed estimate of remaining download
+time beside it. Transfer samples exclude cached/resumed bytes; estimates update
+at most every five seconds after initial sampling and disappear when stalled or
+installing/loading. Download rows update in place. Progress dialogs end below
+their active file boxes, without a pause action or dictation reminder. Optional runtime files remain
 outside the app/setup.
 
 Settings and model Info use fixed benchmark references: CPU **5.9×**, GPU FP32

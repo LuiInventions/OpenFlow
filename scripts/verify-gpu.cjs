@@ -27,23 +27,24 @@ app.whenReady().then(async () => {
     const gpu = require("../src/gpu"), parakeet = require("../src/parakeet");
     let available = false, installed = false, installing = false, currentDevice = "cpu", fail = false, downloadProgress = null;
     const calls = [];
+    let finishInstall;
     const device = { name: "NVIDIA GeForce GTX 1080", memoryMb: 8192, build: "cuda11" };
     gpu.status = () => ({ available, installed, installing, progress: downloadProgress, checked: true, device, reason: available ? "NVIDIA GeForce GTX 1080 · 8 GB graphics memory" : "No compatible NVIDIA graphics card was found. CPU dictation is available." });
     gpu.detect = async () => gpu.status();
     gpu.plan = () => { calls.push("plan"); const files = [{ label:"Speech recognition GPU engine", expectedBytes:221905418 }, ...require("../src/gpu-packages.json").cuda11, ...gpu.MODEL_FILES]; return { device, installed, totalBytes: files.reduce((s,f)=>s+f.expectedBytes,0), files }; };
     gpu.install = async (_dir, progress) => {
       calls.push("install"); installing = true;
-      downloadProgress = {phase:"downloading",label:"GPU engine and model",percent:25,downloadedMb:1000,totalMb:4000,activeFiles:[
+      downloadProgress = {phase:"downloading",label:"GPU engine and model",remainingSeconds:185,percent:25,downloadedMb:1000,totalMb:4000,activeFiles:[
         {name:"encoder.weights",label:"Parakeet v3 GPU model",phase:"downloading",receivedBytes:500*1048576,totalBytes:1000*1048576},
         {name:"nvidia_cudnn_cu11-8.9.5.30-py3-none-win_amd64.whl",label:"NVIDIA neural network libraries",phase:"downloading",receivedBytes:500*1048576,totalBytes:1000*1048576}
       ]};
-      progress(); await pause(fail?120:1500);
+      progress(); if (fail) await pause(120); else await new Promise(resolve=>finishInstall=resolve);
       downloadProgress = {phase:"complete",percent:100,activeFiles:[]};
       installing = false; if (fail) throw new Error("Synthetic interrupted download"); installed = true;
     };
     parakeet.getStatus = () => ({ device:currentDevice,installed:true,state:"ready",switching:false,speedX:currentDevice === "gpu" ? 84.2 : null,speeds:{cpu:{speedX:5.9,estimated:true},gpu:installed?{speedX:84.2,estimated:true}:null} });
     parakeet.isModelInstalled = () => true;
-    parakeet.switchDevice = async d => { calls.push(`switch:${d}`); await pause(100); currentDevice = d; };
+    parakeet.switchDevice = async d => { calls.push(`switch:${d}`); await pause(600); currentDevice = d; };
     await assert.rejects(api.actions["parakeet.device.switch"]({device:"gpu"}), /confirm/);
     api.setBusy(true);
     await assert.rejects(api.actions["parakeet.device.switch"]({device:"gpu",confirmed:true}), /finish dictating/);
@@ -90,7 +91,26 @@ app.whenReady().then(async () => {
     assert.match(await js("document.querySelector('.gpu-active-files').textContent"),/nvidia_cudnn_cu11/);
     assert.match(await js("document.querySelector('.gpu-active-files').textContent"),/500\.0 \/ 1000\.0 MB/);
     assert.equal(await js("document.querySelector('.gpu-file-progress progress').value"),50);
+    assert.equal(await js("document.querySelector('[data-gpu-phase]').textContent"),"Downloading");
+    assert.equal(await js("document.querySelector('[data-gpu-time]').textContent"),"About 4 min left");
+    assert.equal(await js("document.querySelector('[data-gpu-pause], #gpu-modal .onboarding-actions')"),null);
+    assert.doesNotMatch(await js("document.querySelector('#gpu-modal').textContent"),/Please wait until|Pause installation/);
+    await js("window.__gpuCard=document.querySelector('.gpu-dialog');window.__gpuRows=[...document.querySelectorAll('.gpu-active-files li')];window.__gpuStatusChanges=0;window.__gpuStatusObserver=new MutationObserver(records=>__gpuStatusChanges+=records.length);__gpuStatusObserver.observe(document.querySelector('[data-gpu-phase]'),{childList:true,characterData:true,subtree:true})");
+    for(let i=0;i<20;i++) {
+      downloadProgress={...downloadProgress,phase:i%2?"checking":"downloading",label:i%2?"Parakeet v3 GPU model":"GPU neural network library"};
+      win.webContents.send("gpu-progress",{gpu:gpu.status(),parakeet:parakeet.getStatus()});
+    }
+    await until("state.gpuFlow?.progress?.label==='Parakeet v3 GPU model'");
+    assert.equal(await js("document.querySelector('.gpu-dialog')===__gpuCard && [...document.querySelectorAll('.gpu-active-files li')].every((row,i)=>row===__gpuRows[i])"),true);
+    assert.equal(await js("window.__gpuStatusChanges"),0);
+    assert.equal(await js("document.querySelector('[data-gpu-time]').textContent"),"About 4 min left");
+    assert.equal(await js("Number(getComputedStyle(document.querySelector('[data-gpu-time]')).fontWeight)>=600"),true);
+    assert.equal(await js("(()=>{const card=document.querySelector('.gpu-dialog'),list=card.querySelector('.gpu-active-files');return card.getBoundingClientRect().bottom-list.getBoundingClientRect().bottom<30})()"),true);
+    await js("__gpuStatusObserver.disconnect()");
     await screenshot("active-downloads-dark.png");
+    await js("document.documentElement.dataset.theme='light'");await screenshot("active-downloads-light.png");
+    await js("document.documentElement.dataset.theme='dark'");
+    finishInstall();
     await until("!state.gpuFlow");
     assert.equal(api.store.getSettings().parakeetDevice,"gpu");
     assert.match(await js("document.querySelector('[data-stt-select=parakeet] .engine-info-view').textContent"),/On your GPU/);
@@ -110,7 +130,13 @@ app.whenReady().then(async () => {
     await js("document.querySelector('[data-gpu-toggle]').click()");
     assert.equal(api.store.getSettings().parakeetDevice,"gpu","CPU requires confirmation too");
     assert.match(await js("document.querySelector('#gpu-modal').textContent"),/Switch Parakeet to CPU/);
-    await js("document.querySelector('[data-gpu-confirm]').click()");await until("!state.gpuFlow");
+    await js("document.querySelector('[data-gpu-confirm]').click()");
+    await until("state.gpuFlow?.stage==='switching'");
+    assert.doesNotMatch(await js("document.querySelector('#gpu-modal').textContent"),/Please wait until/);
+    assert.equal(await js("document.querySelector('#gpu-modal .onboarding-actions')"),null);
+    assert.equal(await js("document.querySelector('[data-gpu-time]').hidden"),true);
+    await screenshot("switching-compact-dark.png");
+    await until("!state.gpuFlow");
     assert.equal(api.store.getSettings().parakeetDevice,"cpu");
     const beforeInstalledSwitch = calls.length;
     await js("window.__previewSeen=false;window.__previewObserver=new MutationObserver(()=>{if(document.querySelector('#gpu-modal .gpu-package-list'))window.__previewSeen=true});__previewObserver.observe(document.body,{subtree:true,childList:true});document.querySelector('[data-gpu-toggle]').click();document.querySelector('[data-gpu-confirm]').click()");

@@ -8,6 +8,7 @@ const { createRequire } = require("node:module");
 const { createHash } = require("node:crypto");
 const { createReadStream } = require("node:fs");
 const { downloadFile } = require("./model-download");
+const { createDownloadEstimate } = require("./download-time");
 const packages = require("./gpu-packages.json");
 const run = promisify(execFile);
 const VERSION = "1.13.4";
@@ -121,13 +122,16 @@ function install(userData, onProgress = () => {}, options = {}) {
   let lastPublished = {}, lastPublishedAt = 0;
   const activeFiles = new Map();
   const received = new Map();
+  const estimate = createDownloadEstimate();
   const publish = value => {
     const downloaded = [...received.values()].reduce((sum, bytes) => sum + bytes, 0);
     progress = { downloadedMb: +(downloaded / 1048576).toFixed(0), totalMb: +(selected.totalBytes / 1048576).toFixed(0),
       percent: Math.floor(downloaded / selected.totalBytes * 100), ...value,
       activeFiles: [...activeFiles.values()].map(file => ({ ...file })) };
+    progress.remainingSeconds = estimate.remaining(selected.totalBytes - downloaded,
+      progress.activeFiles.some(file => file.phase === "downloading" || file.phase === "retrying"));
     const signature = progress.activeFiles.map(file => `${file.name}:${file.phase}`).join("|");
-    if (value.phase !== lastPublished.phase || value.label !== lastPublished.label || signature !== lastPublished.signature || Date.now() - lastPublishedAt >= 200) {
+    if (signature !== lastPublished.signature || ["error", "complete"].includes(value.phase) || Date.now() - lastPublishedAt >= 200) {
       lastPublished = { ...value, signature }; lastPublishedAt = Date.now(); onProgress(progress);
     }
   };
@@ -161,7 +165,10 @@ function install(userData, onProgress = () => {}, options = {}) {
       const destination = path.join(file.archive ? cache : modelDir(userData), file.name);
       activeFiles.set(file.name, { name: file.name, label: file.label, phase: "checking", receivedBytes: 0, totalBytes: file.expectedBytes });
       publish({ phase: "checking", label: file.label, currentFile: file.name });
-      if (!await hashMatches(destination, file.sha256)) await downloadFile({ ...options, url: file.url, destination, expectedBytes: file.expectedBytes, expectedSha256: file.sha256, signal: controller.signal, onProgress: p => report(file, p.receivedBytes, p.phase || "downloading") });
+      if (!await hashMatches(destination, file.sha256)) await downloadFile({ ...options, url: file.url, destination, expectedBytes: file.expectedBytes, expectedSha256: file.sha256, signal: controller.signal, onProgress: p => {
+        estimate.record(file.name, p.receivedBytes, p.phase);
+        report(file, p.receivedBytes, p.phase || "downloading");
+      } });
       report(file, file.expectedBytes, file.archive ? "waiting" : "complete");
       if (file.archive) {
         extractionChain = extractionChain.then(async () => {

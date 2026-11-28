@@ -6,6 +6,52 @@ const path = require("node:path");
 const vm = require("node:vm");
 const { createRequire } = require("node:module");
 const gpu = require("../src/gpu");
+const { createDownloadEstimate } = require("../src/download-time");
+
+test("download time aggregates parallel transfers without counting resumed bytes", () => {
+  let time = 0;
+  const estimate = createDownloadEstimate(() => time);
+  estimate.record("first", 900, "downloading");
+  estimate.record("second", 0, "downloading");
+  assert.equal(estimate.remaining(1000, true), null);
+  time = 2000;
+  estimate.record("first", 1000, "downloading");
+  estimate.record("second", 100, "downloading");
+  assert.equal(estimate.remaining(800, true), 8);
+});
+
+test("download time stays stable for five seconds and smooths rate changes", () => {
+  let time = 0;
+  const estimate = createDownloadEstimate(() => time);
+  estimate.record("file", 0, "downloading");
+  time = 2000; estimate.record("file", 200, "downloading");
+  assert.equal(estimate.remaining(800, true), 8);
+  time = 3000; estimate.record("file", 300, "downloading");
+  assert.equal(estimate.remaining(700, true), 8);
+  time = 7000; estimate.record("file", 1200, "downloading");
+  assert.equal(estimate.remaining(1000, true), 8); // 75% old + 25% new rate = 125 B/s.
+});
+
+test("download time hides stale, completed and installation-only estimates", () => {
+  let time = 0;
+  const estimate = createDownloadEstimate(() => time);
+  estimate.record("file", 0, "downloading");
+  time = 2000; estimate.record("file", 200, "downloading");
+  assert.equal(estimate.remaining(800, true), 8);
+  time = 13000; assert.equal(estimate.remaining(800, true), null);
+  assert.equal(estimate.remaining(800, false), null);
+  assert.equal(estimate.remaining(0, true), null);
+});
+
+test("verified cached files and retries do not produce a false download rate", () => {
+  let time = 0;
+  const estimate = createDownloadEstimate(() => time);
+  estimate.record("cached", 1000000, "verifying");
+  assert.equal(estimate.remaining(1000, false), null);
+  estimate.record("file", 900, "retrying");
+  time = 10000; estimate.record("file", 900, "downloading");
+  assert.equal(estimate.remaining(100, true), null);
+});
 
 test("GPU setup extracts inference DLLs and licenses without developer or training files", () => {
   assert.deepEqual(gpu.archiveMembers("pkg/bin/cudnn64_8.dll\npkg/bin/cudnn_ops_infer64_8.dll\npkg/bin/cudnn_ops_train64_8.dll\npkg/include/cudnn.h\npkg/lib/cudnn.lib\npkg/LICENSE.txt\n"), ["pkg/bin/cudnn64_8.dll", "pkg/bin/cudnn_ops_infer64_8.dll", "pkg/LICENSE.txt"]);

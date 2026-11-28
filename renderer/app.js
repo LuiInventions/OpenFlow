@@ -872,14 +872,59 @@ function gpuSwitchHtml(settings) {
   return `<div class="mode-toggle-card improvement-switch-row gpu-switch-row"${!gpu.available ? ` title="${esc(gpu.reason || "No compatible GPU found.")}"` : ""}><div class="improvement-switch-copy mode-toggle-copy"><div class="improvement-switch-heading"><strong>Parakeet processing</strong></div><p id="gpu-device-help">${help}</p>${processingSpeedsHtml(settings)}</div><div class="mode-slider-wrap"><span class="mode-slider-label${!active ? " active" : ""}">CPU</span><button type="button" class="switch-btn" role="switch" data-gpu-toggle aria-label="Use GPU for Parakeet" aria-describedby="gpu-device-help" aria-checked="${active}"${busy || (!gpu.available && !active) ? " disabled" : ""}><span class="switch-thumb"></span></button><span class="mode-slider-label${active ? " active" : ""}">GPU</span></div></div>`;
 }
 
-function gpuActiveFilesHtml(progress) {
-  const phases = { checking: "Checking saved file", downloading: "Downloading", retrying: "Reconnecting download", verifying: "Verifying download", waiting: "Download complete · waiting to install", extracting: "Installing", complete: "Download complete" };
-  const files = progress.activeFiles || [];
-  if (!files.length) return "";
-  return `<ul class="gpu-active-files" aria-label="Current GPU setup files">${files.map(file => {
-    const percent = Math.min(100, Math.max(0, Math.floor((file.receivedBytes || 0) / file.totalBytes * 100)));
-    return `<li><div class="gpu-file-heading"><strong>${esc(file.label)}</strong><span>${esc(phases[file.phase] || "Preparing")}</span></div><div class="gpu-file-name">${esc(file.name)}</div><div class="gpu-file-progress"><progress max="100" value="${percent}" aria-label="${esc(file.name)} progress"></progress><span>${((file.receivedBytes || 0) / 1048576).toFixed(1)} / ${(file.totalBytes / 1048576).toFixed(1)} MB</span></div></li>`;
-  }).join("")}</ul>`;
+function gpuDownloadTimeLabel(seconds) {
+  if (!Number.isFinite(seconds) || seconds <= 0) return "Estimating time…";
+  if (seconds < 60) return `About ${Math.max(5, Math.ceil(seconds / 5) * 5)} sec left`;
+  const minutes = Math.ceil(seconds / 60);
+  if (minutes < 60) return `About ${minutes} min left`;
+  return `About ${Math.floor(minutes / 60)} hr${minutes % 60 ? ` ${minutes % 60} min` : ""} left`;
+}
+
+function paintGpuProgress(host, flow, target) {
+  const p = flow.progress || {};
+  const loading = flow.stage === "switching" || p.phase === "complete";
+  const files = loading ? [] : p.activeFiles || [];
+  const downloading = files.some(file => ["downloading", "retrying"].includes(file.phase));
+  const label = flow.stage === "checking" ? "Checking your graphics card…" : loading ? `Loading the speech model on your ${target}…` : downloading ? "Downloading" : files.some(file => file.phase === "extracting") ? "Installing GPU components…" : files.length ? "Checking downloads…" : "Preparing downloads…";
+  let card = host.querySelector("[data-gpu-progress-view]");
+  if (!card) {
+    host.innerHTML = '<div class="onboarding-card gpu-dialog" data-gpu-progress-view role="dialog" aria-modal="true" aria-labelledby="gpu-dialog-title"><h2 id="gpu-dialog-title"></h2><div class="gpu-download-status"><span data-gpu-phase role="status" aria-live="polite"></span><strong data-gpu-time></strong></div><progress class="gpu-progress" max="100" aria-label="Overall setup progress"></progress><p class="sub" data-gpu-total></p><ul class="gpu-active-files" aria-label="Current GPU setup files"></ul></div>';
+    card = host.firstElementChild;
+  }
+  // Keep the dialog and download rows mounted across events from both transfers.
+  const text = (node, value) => { if (node.textContent !== value) node.textContent = value; };
+  text(card.querySelector("h2"), `Preparing ${target} dictation`);
+  text(card.querySelector("[data-gpu-phase]"), label);
+  const time = card.querySelector("[data-gpu-time]");
+  time.hidden = !downloading;
+  text(time, downloading ? gpuDownloadTimeLabel(p.remainingSeconds) : "");
+  const overall = card.querySelector(".gpu-progress");
+  if (!loading && Number.isFinite(p.percent)) overall.value = p.percent;
+  else if (overall.hasAttribute("value")) overall.removeAttribute("value");
+  const total = card.querySelector("[data-gpu-total]");
+  total.hidden = loading || !p.totalMb;
+  text(total, p.totalMb ? `${p.downloadedMb || 0} / ${p.totalMb} MB in total` : "");
+  const list = card.querySelector(".gpu-active-files");
+  list.hidden = !files.length;
+  const rows = new Map([...list.children].map(row => [row.dataset.gpuFile, row]));
+  const phases = { checking: "Checking saved file", downloading: "Downloading", retrying: "Reconnecting download", verifying: "Verifying download", waiting: "Waiting to install", extracting: "Installing", complete: "Download complete" };
+  files.forEach((file, index) => {
+    let row = rows.get(file.name);
+    if (!row) {
+      row = document.createElement("li"); row.dataset.gpuFile = file.name;
+      row.innerHTML = '<div class="gpu-file-heading"><strong></strong><span></span></div><div class="gpu-file-name"></div><div class="gpu-file-progress"><progress max="100"></progress><span></span></div>';
+    }
+    rows.delete(file.name);
+    text(row.querySelector("strong"), file.label);
+    text(row.querySelector(".gpu-file-heading > span"), phases[file.phase] || "Preparing");
+    text(row.querySelector(".gpu-file-name"), file.name);
+    const bar = row.querySelector("progress");
+    bar.value = Math.min(100, Math.max(0, Math.floor((file.receivedBytes || 0) / file.totalBytes * 100)));
+    bar.setAttribute("aria-label", `${file.name} progress`);
+    text(row.querySelector(".gpu-file-progress > span"), `${((file.receivedBytes || 0) / 1048576).toFixed(1)} / ${(file.totalBytes / 1048576).toFixed(1)} MB`);
+    if (list.children[index] !== row) list.insertBefore(row, list.children[index] || null);
+  });
+  for (const row of rows.values()) row.remove();
 }
 
 function paintGpuModal() {
@@ -902,10 +947,8 @@ function paintGpuModal() {
     content = `<h2 id="gpu-dialog-title">Could not switch to ${target}</h2><p class="sub" role="alert">${esc(flow.error)}</p><p class="sub">The previous device remains selected. You can try again.</p>`;
     actions = '<button type="button" class="btn-secondary" data-gpu-close>Close</button><button type="button" class="btn-primary" data-gpu-retry>Try again</button>';
   } else {
-    const p = flow.progress || {};
-    const label = flow.stage === "checking" ? "Checking your graphics card and matching downloads…" : flow.stage === "switching" || p.phase === "complete" ? `Loading the speech model on your ${target}…` : p.phase === "extracting" ? `Setting up ${p.label || "GPU components"}…` : p.phase === "checking" || p.phase === "verifying" ? `Checking ${p.label || "downloads"}…` : `Downloading ${p.label || "GPU components"}…`;
-    content = `<h2 id="gpu-dialog-title">Preparing ${target} dictation</h2><p class="sub" role="status" aria-live="polite">${esc(label)}</p><progress class="gpu-progress" max="100"${Number.isFinite(p.percent) && p.phase !== "complete" ? ` value="${p.percent}"` : ""}></progress>${p.totalMb ? `<p class="sub">${p.downloadedMb || 0} / ${p.totalMb} MB in total</p>` : ""}${gpuActiveFilesHtml(p)}<p class="sub">Please wait until the model is ready before dictating.</p>`;
-    if (flow.stage === "installing" && p.phase !== "complete") actions = '<button type="button" class="btn-secondary" data-gpu-pause>Pause installation</button>';
+    paintGpuProgress(host, flow, target);
+    return;
   }
   host.innerHTML = `<div class="onboarding-card gpu-dialog" role="dialog" aria-modal="true" aria-labelledby="gpu-dialog-title">${content}<div class="onboarding-actions">${actions}</div></div>`;
 }
@@ -1368,8 +1411,6 @@ document.addEventListener("DOMContentLoaded", () => {
       await prepareGpuSwitch();
     } else if (event.target.closest("[data-gpu-install]")) {
       await performGpuSwitch();
-    } else if (event.target.closest("[data-gpu-pause]")) {
-      await window.openflow.dispatch("parakeet.gpu.cancel");
     }
   });
   document.addEventListener("keydown", event => {
