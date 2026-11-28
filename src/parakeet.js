@@ -4,6 +4,8 @@ const fs = require("node:fs");
 const path = require("node:path");
 const os = require("node:os");
 const { downloadFile } = require("./model-download");
+const { createHost } = require("./parakeet-host");
+const gpu = require("./gpu");
 
 const MODEL_ID = "parakeet-tdt-0.6b-v3";
 const MODEL_REVISION = "ed5d745623472f97cfc2e6c2916ee248798fc5a8";
@@ -42,6 +44,30 @@ const progressListeners = new Set();
 let engineState = "stopped";
 let lastError = "";
 let activeModelDir = "";
+let device = "cpu";
+let switching = false;
+let activeTranscriptions = 0;
+let generation = 0;
+
+function configureDevice(value) { if (!recognizer && !loadPromise) device = value === "gpu" ? "gpu" : "cpu"; }
+async function switchDevice(next, userDataPath) {
+  if (!["cpu", "gpu"].includes(next)) throw new Error("Invalid speech device.");
+  if (switching || activeTranscriptions || installPromise) throw new Error("Please finish the current dictation or model download before switching devices.");
+  if (next === device && engineState === "ready") return;
+  if (next === "gpu" && (!gpu.status(userDataPath).available || !gpu.status(userDataPath).installed)) throw new Error("Install the compatible GPU components first.");
+  switching = true;
+  const previous = device;
+  try {
+    await stopBackground();
+    device = next;
+    await startBackground(userDataPath);
+  } catch (error) {
+    await stopBackground();
+    device = previous;
+    await startBackground(userDataPath).catch(() => {});
+    throw error;
+  } finally { switching = false; }
+}
 
 function dirHasModel(dir) {
   if (!dir || !fs.existsSync(dir)) return false;
@@ -227,20 +253,23 @@ function startBackground(userDataPath) {
     engineState = "ready";
     return Promise.resolve(null);
   }
+  if (loadPromise) return loadPromise;
+  if (recognizer?.isRunning && !recognizer.isRunning()) { recognizer = null; engineState = "stopped"; }
   if (recognizer) {
     engineState = "ready";
     return Promise.resolve(recognizer);
   }
-  if (loadPromise) return loadPromise;
 
-  loadPromise = (async () => {
+  loadPromise = Promise.resolve().then(async () => {
+    const loadingGeneration = generation;
+    let host;
     try {
       lastError = "";
-      if (!isModelInstalled(userDataPath)) throw new Error("Download Parakeet v3 in Settings or use an API key.");
-      const modelDir = resolveModelDir(userDataPath);
+      if (device === "cpu" && !isModelInstalled(userDataPath)) throw new Error("Download Parakeet v3 in Settings or use an API key.");
+      if (device === "gpu" && !gpu.status(userDataPath).installed) throw new Error("Install GPU support in Settings first.");
+      const modelDir = device === "gpu" ? gpu.modelDir(userDataPath) : resolveModelDir(userDataPath);
       activeModelDir = modelDir;
       engineState = "loading";
-      const sherpa = require("sherpa-onnx-node");
       const threads = Math.max(1, Math.min(4, Math.floor((os.cpus() || []).length / 2) || 2));
       const config = {
         featConfig: {
@@ -249,57 +278,71 @@ function startBackground(userDataPath) {
         },
         modelConfig: {
           transducer: {
-            encoder: path.join(modelDir, "encoder.int8.onnx"),
-            decoder: path.join(modelDir, "decoder.int8.onnx"),
-            joiner: path.join(modelDir, "joiner.int8.onnx"),
+            encoder: path.join(modelDir, device === "gpu" ? "encoder.onnx" : "encoder.int8.onnx"),
+            decoder: path.join(modelDir, device === "gpu" ? "decoder.onnx" : "decoder.int8.onnx"),
+            joiner: path.join(modelDir, device === "gpu" ? "joiner.onnx" : "joiner.int8.onnx"),
           },
           tokens: path.join(modelDir, "tokens.txt"),
           numThreads: threads,
-          provider: "cpu",
+          provider: device === "gpu" ? "cuda" : "cpu",
           debug: 0,
           modelType: "nemo_transducer",
         },
       };
-      recognizer = await sherpa.OfflineRecognizer.createAsync(config);
+      const gpuDevice = gpu.status(userDataPath).device;
+      host = createHost(config, device === "gpu" ? path.join(gpu.nativeDir(userDataPath, gpuDevice.build), "sherpa-onnx.node") : undefined, gpuDevice?.uuid || gpuDevice?.index);
+      recognizer = host;
+      await host.ready();
+      if (generation !== loadingGeneration) { await host.stop(); throw new Error("Speech engine load cancelled."); }
       engineState = "ready";
       return recognizer;
     } catch (error) {
+      if (host) await host.stop();
+      if (recognizer === host) recognizer = null;
       lastError = error instanceof Error ? error.message : String(error);
       engineState = "error";
       throw error;
     } finally {
-      loadPromise = null;
+      if (generation === loadingGeneration) loadPromise = null;
     }
-  })();
+  });
 
   return loadPromise;
 }
 
-function stopBackground() {
+async function stopBackground() {
+  generation += 1;
+  const previous = recognizer;
   recognizer = null;
   loadPromise = null;
   engineState = "stopped";
+  activeModelDir = "";
+  if (previous) await previous.stop();
 }
 
 async function transcribeWav(wavBuffer, userDataPath) {
+  if (switching) throw new Error("The speech model is switching devices. Please wait a moment.");
+  activeTranscriptions += 1;
+  try {
   const inst = await startBackground(userDataPath);
   if (!inst) return { text: "", language: "" };
   const { samples, sampleRate } = decodeWavPcm16(wavBuffer);
   if (!samples.length) return { text: "", language: "" };
-  const stream = inst.createStream();
-  stream.acceptWaveform({ samples, sampleRate });
-  const result = await inst.decodeAsync(stream);
+  const result = await inst.transcribe(samples, sampleRate);
   const text = result && typeof result.text === "string" ? result.text.trim() : "";
-  const language = result && typeof result.lang === "string" ? result.lang.replace(/^<\|?|\|?>$/g, "") : "";
+  const language = result && typeof result.language === "string" ? result.language.replace(/^<\|?|\|?>$/g, "") : "";
   return { text, language };
+  } finally { activeTranscriptions -= 1; }
 }
 
 function getStatus(userDataPath) {
   const dir = activeModelDir || resolveModelDir(userDataPath);
   return {
     model: MODEL_ID,
-    totalBytes: TOTAL_EXPECTED_BYTES,
-    installed: dirHasModel(dir),
+    totalBytes: device === "gpu" ? gpu.MODEL_FILES.reduce((sum, file) => sum + file.expectedBytes, 0) : TOTAL_EXPECTED_BYTES,
+    installed: device === "gpu" ? gpu.status(userDataPath).installed : dirHasModel(dir),
+    device,
+    switching,
     state: engineState,
     error: lastError,
     progress: downloadProgress,
@@ -322,4 +365,6 @@ module.exports = {
   stopBackground,
   transcribeWav,
   getStatus,
+  switchDevice,
+  configureDevice,
 };

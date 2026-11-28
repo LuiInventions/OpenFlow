@@ -1,0 +1,11 @@
+Parakeet TDT 0.6B v3: NVIDIA (original model)
+https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3
+ONNX conversion: csukuangfj / sherpa-onnx
+https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3
+Pinned revision: 5fcc0122fe87e8365e339e467af90c67b746218f
+License: Creative Commons Attribution 4.0 International
+https://creativecommons.org/licenses/by/4.0/
+The ONNX representation is used for local inference without changing model weights.
+
+sherpa-onnx: k2-fsa, Apache License 2.0 (see sherpa-onnx-LICENSE.txt).
+NVIDIA runtime component licenses are retained in the GPU installation's licenses directory.

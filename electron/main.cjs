@@ -12,6 +12,7 @@ const flow = require("../src/flow");
 const audio = require("../src/audio");
 const { normalizeId: normalizeInputId } = require("../src/audio-input");
 const parakeet = require("../src/parakeet");
+const gpu = require("../src/gpu");
 const commands = require("../src/commands");
 const { createNoteSparkle } = require("../src/note-sparkle");
 const { createFlameshot } = require("../src/flameshot");
@@ -60,6 +61,7 @@ let screenshotTool = null;
 let screenshotBarBounds = null;
 let pendingRefresh = null;
 let speechChain = Promise.resolve();
+let deviceOperation = false;
 const speechSessions = new Map();
 const root = path.join(__dirname, "..");
 
@@ -167,6 +169,7 @@ function rememberTarget(hwnd) {
 }
 
 function beginDictate(hwnd, source) {
+  if (deviceOperation && store?.getSettings().sttEngine !== "openai") return false;
   const mode = store && store.getSettings().dictationMode === "toggle" ? "toggle" : "hold";
   const next = source === "symbol" || source === "voicenote" ? source : (mode === "toggle" ? "toggle" : "chord");
   if (dictating) {
@@ -175,7 +178,7 @@ function beginDictate(hwnd, source) {
     }
     return;
   }
-  if (store && store.getSettings().sttEngine !== "openai" && !parakeet.isModelInstalled(app.getPath("userData"))) {
+  if (store && store.getSettings().sttEngine !== "openai" && !parakeet.getStatus(app.getPath("userData")).installed) {
     showMain({ parakeetDownload: true });
     return false;
   }
@@ -255,10 +258,21 @@ function needsOnboarding() {
 function syncSttEngine() {
   if (!store || process.env.OPENFLOW_SMOKE === "1") return;
   const settings = store.getSettings();
+  if (deviceOperation) return;
   if (settings.sttEngine === "openai") {
     parakeet.stopBackground();
-  } else if (parakeet.isModelInstalled(app.getPath("userData"))) {
-    parakeet.startBackground(app.getPath("userData")).catch(() => {});
+  } else if (parakeet.getStatus(app.getPath("userData")).installed) {
+    parakeet.startBackground(app.getPath("userData")).then(() => {
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("model-install-progress", parakeet.getStatus(app.getPath("userData")));
+    }).catch(async () => {
+      if (parakeet.getStatus(app.getPath("userData")).device === "gpu") {
+        await parakeet.stopBackground();
+        parakeet.configureDevice("cpu");
+        store.updateSettings({ parakeetDevice: "cpu" });
+        if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("desk-refresh", {});
+        dialog.showMessageBox({ type: "info", title: "OpenFlow", message: "GPU dictation could not start", detail: "OpenFlow switched back to CPU. You can retry GPU setup in Settings.", buttons: ["OK"] }).catch(() => {});
+      }
+    });
   }
 }
 
@@ -879,6 +893,7 @@ function publicSettings() {
     textModelReady: ensureTextCompletion().usable(),
     textImprovementModels: TEXT_MODELS,
     parakeet: parakeet.getStatus(app.getPath("userData")),
+    gpu: gpu.status(app.getPath("userData")),
   };
 }
 
@@ -1100,6 +1115,7 @@ function enqueueSpeech(work) {
 }
 
 function openSpeechSession(payload) {
+  if (deviceOperation && store?.getSettings().sttEngine !== "openai") throw new Error("The speech model is switching devices. Please wait a moment.");
   const token = crypto.randomUUID();
   const now = Date.now();
   for (const [key, session] of speechSessions) {
@@ -1459,6 +1475,36 @@ const actions = {
     return { ok: true };
   },
   "parakeet.download": () => beginModelDownload(),
+  "parakeet.gpu.detect": async () => { await gpu.detect(true); return { settings: publicSettings() }; },
+  "parakeet.gpu.plan": async () => {
+    await gpu.detect(true);
+    return gpu.plan(app.getPath("userData"));
+  },
+  "parakeet.device.switch": async payload => {
+    if (payload?.confirmed !== true || !["cpu", "gpu"].includes(payload.device)) throw new Error("Please confirm the device switch first.");
+    if (deviceOperation || dictating || speechSessions.size || parakeet.getStatus(app.getPath("userData")).downloading) throw new Error("Please finish dictating or downloading the model before switching devices.");
+    deviceOperation = true;
+    const userData = app.getPath("userData");
+    const deliver = () => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("gpu-progress", { gpu: gpu.status(userData), parakeet: parakeet.getStatus(userData) }); };
+    try {
+      if (payload.device === "gpu") {
+        await gpu.detect(true);
+        if (!gpu.status(userData).available) throw new Error(gpu.status(userData).reason);
+        if (!gpu.status(userData).installed) {
+          if (payload.install !== true) throw new Error("Review the downloads and choose Install first.");
+          await gpu.install(userData, deliver, { fetchImpl: apiFetch });
+        }
+      } else if (!parakeet.isModelInstalled(userData)) {
+        await parakeet.ensureModelFiles(userData, deliver, { fetchImpl: apiFetch });
+      }
+      deliver();
+      await parakeet.switchDevice(payload.device, userData);
+      store.updateSettings({ parakeetDevice: payload.device });
+      if (store.getSettings().sttEngine === "openai") await parakeet.stopBackground();
+      return { settings: publicSettings() };
+    } finally { deviceOperation = false; deliver(); }
+  },
+  "parakeet.gpu.cancel": () => { gpu.cancel(); return { ok: true }; },
   "settings.verifyKey": async () => {
     await ensureApiKeyStatus().validate(true);
     return { settings: publicSettings() };
@@ -1753,6 +1799,7 @@ const actions = {
       try {
         if (sttEngine === "parakeet") {
           const result = await parakeet.transcribeWav(bytes, app.getPath("userData"));
+          if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("model-install-progress", parakeet.getStatus(app.getPath("userData")));
           if (result.text) session.texts.push(result.text);
           if (result.text && session.voice) liveVoiceText(result.text);
           if (result.language) session.language = result.language;
@@ -1873,6 +1920,10 @@ if (!gotLock) {
       session.defaultSession.setDevicePermissionHandler((details) => details.deviceType === "microphone" || details.deviceType === "audio");
     }
     store = createStore(path.join(app.getPath("userData"), "openflow.json"));
+    await gpu.detect();
+    if (store.getSettings().parakeetDevice === "gpu" && (!gpu.status(app.getPath("userData")).available || !gpu.status(app.getPath("userData")).installed)) store.updateSettings({ parakeetDevice: "cpu" });
+    parakeet.configureDevice(store.getSettings().parakeetDevice);
+
     nativeTheme.themeSource = store.getSettings().theme === "light" ? "light" : "dark";
     skipOnboardingForExistingInstall();
     if (store.getSettings().sttEngine !== "openai" && store.getSettings().dictationCleanupEnabled) store.updateSettings({ dictationCleanupEnabled: false });
@@ -1896,6 +1947,8 @@ if (!gotLock) {
 app.on("before-quit", () => {
   quitting = true;
   parakeet.cancelDownload();
+  gpu.cancel();
+  parakeet.stopBackground();
   screenshotTool?.dispose();
   if (pointerTimer) clearInterval(pointerTimer);
   stopChord();

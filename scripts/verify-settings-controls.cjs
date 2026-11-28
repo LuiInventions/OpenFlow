@@ -43,7 +43,7 @@ app.whenReady().then(async()=>{
             custom:document.querySelectorAll('[role=combobox]').length,native:document.querySelectorAll('select').length,triggerBorders:[...document.querySelectorAll('[role=combobox]')].map(el=>getComputedStyle(el).borderWidth)};
         })()`);
         assert.equal(layout.heading,"Models");assert.equal(layout.order,true);assert.equal(layout.divider,"1px");assert.equal(layout.oldDivider,"0px");
-        assert.equal(layout.rows.length,3);for(const row of layout.rows)assert.deepEqual(row,layout.reference);
+        assert.equal(layout.rows.length,4);for(const row of layout.rows)assert.deepEqual(row,layout.reference);
         assert.equal(layout.inputLast,true);assert.equal(layout.custom,2);assert.equal(layout.native,0);assert.deepEqual(layout.triggerBorders,["0px","0px"]);
         results.push({width,theme,layout:true});
         await win.webContents.executeJavaScript(`document.querySelector('#improvement-model').scrollIntoView({block:'center'});new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))`);

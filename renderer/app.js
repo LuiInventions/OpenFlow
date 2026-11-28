@@ -658,6 +658,8 @@ function modelProgressHtml(model, onboarding = false) {
 // Accuracy: 100 - avg. WER on the Open ASR Leaderboard (parakeet-tdt-0.6b-v3: 6.34 %).
 // Speech-to-text speed values shown in the model details.
 const PARAKEET_CPU_SPEED = 5.9;
+// Median of the supplied FP32 real-time factors: 6/.087, 30/.305, 60/.628.
+const PARAKEET_GPU_SPEED = 60 / 0.628;
 const TRANSCRIBE_SPEED = 26.0;
 const speedLabel = value => `${value.toFixed(1).replace(".", ",")}\u00d7`;
 
@@ -667,7 +669,12 @@ function speedBarPercent(speed) {
 }
 
 function engineMetricsHtml(rows) {
-  return `<div class="engine-metrics">${rows.map(([label, value, width]) => `<div class="engine-metric-row"><div class="engine-metric-labels"><span>${label}</span><strong>${value}</strong></div><div class="engine-bar-track"><div class="engine-bar-fill" style="width: ${width}%;"></div></div></div>`).join("")}</div>`;
+  return `<div class="engine-metrics">${rows.map(([label, value, width, hint]) => `<div class="engine-metric-row"><div class="engine-metric-labels"><span>${label}</span><strong${hint ? ` title="${esc(hint)}"` : ""}>${value}</strong></div>${width === null ? "" : `<div class="engine-bar-track"><div class="engine-bar-fill" style="width: ${width}%;"></div></div>`}</div>`).join("")}</div>`;
+}
+
+function processingSpeedsHtml(settings) {
+  const hint = "Benchmark reference: times faster than real time. Actual speed depends on hardware.";
+  return `<div class="processing-speeds" data-processing-speeds title="${hint}"><span class="processing-speed${settings.parakeetDevice !== "gpu" ? " is-selected" : ""}"><span>CPU</span><strong>${speedLabel(PARAKEET_CPU_SPEED)}</strong></span><span class="processing-speed${settings.parakeetDevice === "gpu" ? " is-selected" : ""}"><span>GPU</span><strong>${speedLabel(PARAKEET_GPU_SPEED)}</strong></span></div>`;
 }
 
 function engineLanguageHtml() {
@@ -678,11 +685,14 @@ function engineLanguageHtml() {
 // downloads the model after confirmation.
 function parakeetCardHtml(sttEngine, onboarding = false) {
   const model = state.desk?.settings?.parakeet || {};
+  const onGpu = model.device === "gpu";
+  const speed = onGpu ? PARAKEET_GPU_SPEED : PARAKEET_CPU_SPEED;
+  const speedMetric = [onGpu ? "Speed (GPU)" : "Speed (CPU)", speedLabel(speed), speedBarPercent(speed), "Benchmark reference: times faster than real time."];
   // Parakeet only counts as chosen once its model is downloaded or downloading.
   const isChecked = sttEngine === "parakeet" && Boolean(model.installed || model.downloading);
   const isPinned = Boolean(state.sttInfoParakeet);
   const controls = active => `<div class="engine-actions">${onboarding ? parakeetDownloadButton(model) : ""}${selectedCheckHtml(isChecked)}<button type="button" class="engine-info-btn${active ? " active" : ""}" data-stt-info="parakeet" title="${active ? "Close details" : "Model details"}" aria-label="${active ? "Close details" : "Model details"}">${sttInfoIcon(active)}</button></div>`;
-  return `<div role="radio" tabindex="0" class="engine-option${isPinned ? " is-pinned" : ""}" data-stt-select="parakeet" aria-checked="${isChecked ? "true" : "false"}"><div class="engine-normal-view"><div class="engine-head"><strong>Parakeet v3 <span class="engine-subtitle">(Open-Source)</span></strong>${controls(false)}</div><p>${model.installed ? "Free, private dictation on your PC." : "Free offline dictation. Download the model to get started."}</p>${engineLanguageHtml()}</div><div class="engine-info-view"><div class="engine-info-head"><div class="engine-info-meta"><strong class="engine-info-title">Parakeet v3</strong><span class="engine-info-tagline">On your CPU · 640 MB</span></div>${controls(true)}</div>${engineMetricsHtml([["Accuracy", "94%", 94], ["Speed (CPU)", speedLabel(PARAKEET_CPU_SPEED), speedBarPercent(PARAKEET_CPU_SPEED)]])}</div>${modelProgressHtml(model, onboarding)}</div>`;
+  return `<div role="radio" tabindex="0" class="engine-option${isPinned ? " is-pinned" : ""}" data-stt-select="parakeet" aria-checked="${isChecked ? "true" : "false"}"><div class="engine-normal-view"><div class="engine-head"><strong>Parakeet v3 <span class="engine-subtitle">(Open-Source)</span></strong>${controls(false)}</div><p>${model.installed ? "Free, private dictation on your PC." : "Free offline dictation. Download the model to get started."}</p>${engineLanguageHtml()}</div><div class="engine-info-view"><div class="engine-info-head"><div class="engine-info-meta"><strong class="engine-info-title">Parakeet v3</strong><span class="engine-info-tagline">${model.device === "gpu" ? "On your GPU · 2.4 GB" : "On your CPU · 640 MB"}</span></div>${controls(true)}</div>${engineMetricsHtml([["Accuracy", "94%", 94], speedMetric])}</div>${modelProgressHtml(model, onboarding)}</div>`;
 }
 
 function sttCardsHtml(sttEngine, onboarding = false) {
@@ -693,6 +703,7 @@ function sttCardsHtml(sttEngine, onboarding = false) {
 function paintModelProgress(model) {
   if (!state.desk) return;
   const wasInstalled = Boolean(state.desk.settings.parakeet?.installed);
+  const previousDevice = state.desk.settings.parakeet?.device;
   state.desk.settings.parakeet = model;
   document.querySelectorAll('[data-stt-select="parakeet"]').forEach(card => {
     card.querySelectorAll('[data-parakeet-download]').forEach(button => {
@@ -705,6 +716,10 @@ function paintModelProgress(model) {
     if (progress) progress.outerHTML = modelProgressHtml(model, Boolean(card.closest("#onboarding")));
     card.closest('.engine-grid')?.classList.toggle('has-model-progress', Boolean(model.downloading || (model.progress?.error && !model.installed)));
   });
+  if (previousDevice !== model.device) document.querySelectorAll('[data-stt-select="parakeet"]').forEach(card => {
+    card.outerHTML = parakeetCardHtml(state.desk.settings.sttEngine, Boolean(card.closest("#onboarding")));
+  });
+  document.querySelectorAll("[data-processing-speeds]").forEach(row => { row.outerHTML = processingSpeedsHtml(state.desk.settings); });
   if (wasInstalled !== Boolean(model.installed) || (!model.downloading && model.progress?.error)) load().catch(() => {});
 }
 
@@ -849,11 +864,83 @@ async function retryApiKey() {
   }
 }
 
+function gpuSwitchHtml(settings) {
+  const gpu = settings.gpu || {};
+  const active = settings.parakeetDevice === "gpu";
+  const busy = gpu.installing || settings.parakeet?.switching;
+  const help = busy ? "Preparing the Parakeet model…" : "Run the Parakeet model on your CPU or GPU.";
+  return `<div class="mode-toggle-card improvement-switch-row gpu-switch-row"${!gpu.available ? ` title="${esc(gpu.reason || "No compatible GPU found.")}"` : ""}><div class="improvement-switch-copy mode-toggle-copy"><div class="improvement-switch-heading"><strong>Parakeet processing</strong></div><p id="gpu-device-help">${help}</p>${processingSpeedsHtml(settings)}</div><div class="mode-slider-wrap"><span class="mode-slider-label${!active ? " active" : ""}">CPU</span><button type="button" class="switch-btn" role="switch" data-gpu-toggle aria-label="Use GPU for Parakeet" aria-describedby="gpu-device-help" aria-checked="${active}"${busy || (!gpu.available && !active) ? " disabled" : ""}><span class="switch-thumb"></span></button><span class="mode-slider-label${active ? " active" : ""}">GPU</span></div></div>`;
+}
+
+function gpuActiveFilesHtml(progress) {
+  const phases = { checking: "Checking saved file", downloading: "Downloading", retrying: "Reconnecting download", verifying: "Verifying download", waiting: "Download complete · waiting to install", extracting: "Installing", complete: "Download complete" };
+  const files = progress.activeFiles || [];
+  if (!files.length) return "";
+  return `<ul class="gpu-active-files" aria-label="Current GPU setup files">${files.map(file => {
+    const percent = Math.min(100, Math.max(0, Math.floor((file.receivedBytes || 0) / file.totalBytes * 100)));
+    return `<li><div class="gpu-file-heading"><strong>${esc(file.label)}</strong><span>${esc(phases[file.phase] || "Preparing")}</span></div><div class="gpu-file-name">${esc(file.name)}</div><div class="gpu-file-progress"><progress max="100" value="${percent}" aria-label="${esc(file.name)} progress"></progress><span>${((file.receivedBytes || 0) / 1048576).toFixed(1)} / ${(file.totalBytes / 1048576).toFixed(1)} MB</span></div></li>`;
+  }).join("")}</ul>`;
+}
+
+function paintGpuModal() {
+  let host = document.querySelector("#gpu-modal");
+  if (!host) { host = document.createElement("div"); host.id = "gpu-modal"; host.className = "onboarding-backdrop"; document.body.append(host); }
+  const flow = state.gpuFlow;
+  host.hidden = !flow;
+  if (!flow) { host.innerHTML = ""; return; }
+  const target = flow.device.toUpperCase();
+  let content = "", actions = "";
+  if (flow.stage === "confirm") {
+    content = `<h2 id="gpu-dialog-title">Switch Parakeet to ${target}?</h2><p class="sub">${flow.device === "gpu" ? "OpenFlow will check your graphics card and find the matching GPU engine and model. You can review the downloads before installing." : "OpenFlow will unload the model from your GPU and load the CPU model. If needed, the CPU model (640 MB) will be downloaded."} Switching takes a moment. Your next local notes and dictations will use ${target}.</p>`;
+    actions = '<button type="button" class="btn-secondary" data-gpu-close>Cancel</button><button type="button" class="btn-primary" data-gpu-confirm>OK</button>';
+  } else if (flow.stage === "plan") {
+    const plan = flow.plan;
+    const groups = [...new Set(plan.files.map(f => f.label))];
+    content = `<h2 id="gpu-dialog-title">Ready for GPU dictation</h2><p class="sub"><strong>${esc(plan.device.name)}</strong> · ${Math.round(plan.device.memoryMb / 1024)} GB graphics memory<br>Your graphics driver is compatible.</p><ul class="gpu-package-list">${groups.map(label => `<li>${esc(label)} <span>${(plan.files.filter(f => f.label === label).reduce((s, f) => s + f.expectedBytes, 0) / 1048576).toFixed(0)} MB</span></li>`).join("")}</ul><p class="sub">${plan.installed ? "The matching components are already installed. The model will now be moved to your GPU." : `Up to ${(plan.totalBytes / 1073741824).toFixed(1)} GB to download. Completed downloads are reused. Everything stays on this PC; no Python or CUDA toolkit setup is needed.`}</p><p class="sub">Includes NVIDIA runtime libraries under their bundled licenses. Your audio stays on this PC.</p>`;
+    actions = `<button type="button" class="btn-secondary" data-gpu-close>Cancel</button><button type="button" class="btn-primary" data-gpu-install>${plan.installed ? "Switch to GPU" : "Install"}</button>`;
+  } else if (flow.stage === "error") {
+    content = `<h2 id="gpu-dialog-title">Could not switch to ${target}</h2><p class="sub" role="alert">${esc(flow.error)}</p><p class="sub">The previous device remains selected. You can try again.</p>`;
+    actions = '<button type="button" class="btn-secondary" data-gpu-close>Close</button><button type="button" class="btn-primary" data-gpu-retry>Try again</button>';
+  } else {
+    const p = flow.progress || {};
+    const label = flow.stage === "checking" ? "Checking your graphics card and matching downloads…" : flow.stage === "switching" || p.phase === "complete" ? `Loading the speech model on your ${target}…` : p.phase === "extracting" ? `Setting up ${p.label || "GPU components"}…` : p.phase === "checking" || p.phase === "verifying" ? `Checking ${p.label || "downloads"}…` : `Downloading ${p.label || "GPU components"}…`;
+    content = `<h2 id="gpu-dialog-title">Preparing ${target} dictation</h2><p class="sub" role="status" aria-live="polite">${esc(label)}</p><progress class="gpu-progress" max="100"${Number.isFinite(p.percent) && p.phase !== "complete" ? ` value="${p.percent}"` : ""}></progress>${p.totalMb ? `<p class="sub">${p.downloadedMb || 0} / ${p.totalMb} MB in total</p>` : ""}${gpuActiveFilesHtml(p)}<p class="sub">Please wait until the model is ready before dictating.</p>`;
+    if (flow.stage === "installing" && p.phase !== "complete") actions = '<button type="button" class="btn-secondary" data-gpu-pause>Pause installation</button>';
+  }
+  host.innerHTML = `<div class="onboarding-card gpu-dialog" role="dialog" aria-modal="true" aria-labelledby="gpu-dialog-title">${content}<div class="onboarding-actions">${actions}</div></div>`;
+}
+
+async function prepareGpuSwitch() {
+  const flow = state.gpuFlow;
+  if (!flow) return;
+  if (flow.device === "cpu") return performGpuSwitch();
+  flow.stage = "checking"; paintGpuModal();
+  try {
+    flow.plan = await window.openflow.dispatch("parakeet.gpu.plan");
+    if (flow.plan.installed) return performGpuSwitch();
+    flow.stage = "plan";
+  }
+  catch (error) { flow.stage = "error"; flow.error = error.message; }
+  paintGpuModal();
+}
+async function performGpuSwitch() {
+  const flow = state.gpuFlow;
+  if (!flow) return;
+  flow.stage = flow.plan && !flow.plan.installed ? "installing" : "switching";
+  flow.progress = null; paintGpuModal();
+  try {
+    await window.openflow.dispatch("parakeet.device.switch", { device: flow.device, confirmed: true, install: true });
+    state.gpuFlow = null;
+  } catch (error) { flow.stage = "error"; flow.error = error.message; }
+  await load(); paintGpuModal();
+  if (!state.gpuFlow) document.querySelector("[data-gpu-toggle]")?.focus();
+}
+
 function improvementSwitches(settings, prefix = "", compact = false) {
   const ready = Boolean(settings.hasWorkingKey);
   const options = (settings.textImprovementModels || []).map(model => ({value:model.id,label:`${model.label} · ${model.tier}`}));
   const modelRow = compact ? "" : `<div class="mode-toggle-card improvement-switch-row improvement-model-row"><div class="improvement-switch-copy mode-toggle-copy"><div class="improvement-switch-heading"><label for="improvement-model"><strong>Text model</strong></label></div><p id="improvement-model-help">Used for both notes and dictation.</p></div>${OpenflowSelect.html({id:"improvement-model",key:"text-model",label:"Text model",value:settings.noteImproveModel,options,describedBy:"improvement-model-help"})}</div>`;
-  return `<div class="improvement-switches">${compact ? "" : '<div class="section-label">Notes &amp; Dictation</div>'}${[
+  return `<div class="improvement-switches">${compact ? "" : '<div class="section-label">Notes &amp; Dictation</div>'}${compact ? "" : gpuSwitchHtml(settings)}${[
     ["Improve Notes", "note-improve", settings.noteImproveEnabled !== false, compact ? "Polish and rewrite notes using the sparkle button." : "Rewrite and polish your notes with AI. Use the sparkle button inside a note."],
     ["Improve Dictation", "dictation-cleanup", settings.dictationCleanupEnabled === true, compact ? "Compress or polish dictated text before pasting. Choose Compact or Polish in the bubble." : "Compress dictated text without losing meaningful information before pasting. Choose Original, Compact dictation, or Polish dictation from the bubble menu."],
   ].map(([label, feature, enabled, description]) => { const usable = ready && (feature !== "dictation-cleanup" || settings.sttEngine === "openai"); return `<div class="mode-toggle-card improvement-switch-row"><div class="improvement-switch-copy mode-toggle-copy"><div class="improvement-switch-heading"><strong>${label}</strong><span class="api-only">(API only)</span></div><p id="${prefix}${feature}-help">${description}</p></div><button type="button" class="switch-btn" role="switch" data-${feature}-enabled aria-checked="${usable && enabled}" aria-label="${label}" aria-describedby="${prefix}${feature}-help"${usable ? "" : " disabled"}><span class="switch-thumb"></span></button></div>`; }).join("")}${modelRow}</div>`;
@@ -1266,6 +1353,38 @@ function paintConfirmModal() {
 }
 
 document.addEventListener("DOMContentLoaded", () => {
+  window.openflow?.on?.("gpu-progress", value => {
+    if (state.desk?.settings) { state.desk.settings.gpu = value.gpu; state.desk.settings.parakeet = value.parakeet; }
+    if (state.gpuFlow) { state.gpuFlow.progress = value.gpu.progress; paintGpuModal(); }
+  });
+  document.addEventListener("click", async event => {
+    if (event.target.closest("[data-gpu-toggle]")) {
+      if (event.target.closest("button").disabled || state.gpuFlow) return;
+      state.gpuFlow = { device: state.desk.settings.parakeetDevice === "gpu" ? "cpu" : "gpu", stage: "confirm" };
+      paintGpuModal(); document.querySelector("[data-gpu-confirm]")?.focus();
+    } else if (event.target.closest("[data-gpu-close]")) {
+      state.gpuFlow = null; paintGpuModal(); document.querySelector("[data-gpu-toggle]")?.focus();
+    } else if (event.target.closest("[data-gpu-confirm], [data-gpu-retry]")) {
+      await prepareGpuSwitch();
+    } else if (event.target.closest("[data-gpu-install]")) {
+      await performGpuSwitch();
+    } else if (event.target.closest("[data-gpu-pause]")) {
+      await window.openflow.dispatch("parakeet.gpu.cancel");
+    }
+  });
+  document.addEventListener("keydown", event => {
+    if (!state.gpuFlow) return;
+    const host = document.querySelector("#gpu-modal");
+    if (event.key === "Escape" && ["confirm", "plan", "error"].includes(state.gpuFlow.stage)) { state.gpuFlow = null; paintGpuModal(); document.querySelector("[data-gpu-toggle]")?.focus(); event.preventDefault(); }
+    if (event.key === "Tab") {
+      const controls = [...host.querySelectorAll("button:not(:disabled)")];
+      if (!controls.length) { event.preventDefault(); return; }
+      const first = controls[0], last = controls.at(-1);
+      if (event.shiftKey && (document.activeElement === first || !host.contains(document.activeElement))) { last.focus(); event.preventDefault(); }
+      else if (!event.shiftKey && (document.activeElement === last || !host.contains(document.activeElement))) { first.focus(); event.preventDefault(); }
+    }
+  });
+
   OpenflowSelect.bind();
   document.addEventListener("settings-select-open", event => {
     if (event.detail.key === "input-device") refreshAudioInputs(true).catch(() => {});

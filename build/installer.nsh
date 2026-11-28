@@ -25,6 +25,15 @@
 
 !macro customInstall
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "OpenFlow" '$\"$INSTDIR\${APP_EXECUTABLE_FILENAME}$\"'
+  # Retire the temporary local Inno installer only after this NSIS update succeeds.
+  ReadRegStr $R0 HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\local.openflow.desk_is1" "InstallLocation"
+  ${If} $R0 == "$INSTDIR"
+  ${OrIf} $R0 == "$INSTDIR\"
+    DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\local.openflow.desk_is1"
+    Delete "$INSTDIR\unins000.exe"
+    Delete "$INSTDIR\unins000.dat"
+    Delete "$INSTDIR\unins000.msg"
+  ${EndIf}
   ${IfNot} ${Silent}
     SetAutoClose true
     HideWindow

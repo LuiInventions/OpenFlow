@@ -12,6 +12,7 @@ function blank() {
     settings: {
       provider: "openai",
       sttEngine: "parakeet",
+      parakeetDevice: "cpu",
       onboardingDone: false,
       aiFeaturesOnboardingDone: false,
       dictationShortcut: "ctrl+win",
