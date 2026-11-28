@@ -649,7 +649,7 @@ function beginModelDownload() {
   if (!parakeet.getStatus(userData).downloading) {
     parakeet.ensureModelFiles(userData, deliver, { fetchImpl: apiFetch }).then(() => {
       // A finished download selects the offline model.
-      if (store) store.updateSettings({ sttEngine: "parakeet", dictationCleanupEnabled: false });
+      if (store) store.updateSettings({ sttEngine: "parakeet" });
       syncSttEngine();
       applyFloatingBubbleState();
       refreshDesk();
@@ -889,7 +889,7 @@ function publicSettings() {
     apiKeyStatus: ensureApiKeyStatus().status(),
     hasWorkingKey: ensureApiKeyStatus().ready(),
     noteImproveEnabled: ensureApiKeyStatus().ready() && settings.noteImproveEnabled !== false,
-    dictationCleanupEnabled: ensureApiKeyStatus().ready() && settings.sttEngine === "openai" && settings.dictationCleanupEnabled === true,
+    dictationCleanupEnabled: ensureApiKeyStatus().ready() && settings.dictationCleanupEnabled === true,
     textModelReady: ensureTextCompletion().usable(),
     textImprovementModels: TEXT_MODELS,
     parakeet: parakeet.getStatus(app.getPath("userData")),
@@ -918,7 +918,7 @@ function applyFloatingBubbleState() {
     floatingBubble: mode,
     bubbleElements: elements,
     voiceNoteButton: settings.voiceNoteButton !== false,
-    dictationCleanupEnabled: ensureApiKeyStatus().ready() && settings.sttEngine === "openai" && settings.dictationCleanupEnabled === true,
+    dictationCleanupEnabled: ensureApiKeyStatus().ready() && settings.dictationCleanupEnabled === true,
     dictationCleanupMode: settings.dictationCleanupMode || "raw",
     textModelReady: ensureTextCompletion().usable(),
     commands: store.listCommands().map((row) => ({ id: row.id, name: row.name, type: row.type, icon: row.icon })),
@@ -1597,7 +1597,6 @@ const actions = {
       patch.dictationCleanupEnabled = true;
       patch.dictationCleanupMode = "polished";
     }
-    if (engineAfter !== "openai") patch.dictationCleanupEnabled = false;
     store.updateSettings(patch);
     if (patch.theme) {
       nativeTheme.themeSource = patch.theme;
@@ -1926,7 +1925,6 @@ if (!gotLock) {
 
     nativeTheme.themeSource = store.getSettings().theme === "light" ? "light" : "dark";
     skipOnboardingForExistingInstall();
-    if (store.getSettings().sttEngine !== "openai" && store.getSettings().dictationCleanupEnabled) store.updateSettings({ dictationCleanupEnabled: false });
     ensureCommandsScripts();
     applyFloatingBubbleState();
     createWindows();

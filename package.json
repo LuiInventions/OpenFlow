@@ -1,6 +1,6 @@
 {
   "name": "openflow",
-  "version": "1.5.46",
+  "version": "1.5.47",
   "author": "LuiInventions",
   "license": "GPL-3.0-only",
   "description": "Local-first voice dictation, notes, and screenshot dock for Windows. Includes local open-source Parakeet v3 STT and optional OpenAI API support.",
@@ -17,7 +17,8 @@
     "verify:settings": "electron scripts/verify-settings.cjs && electron scripts/verify-settings-controls.cjs",
     "verify:input-device": "electron scripts/verify-input-device.cjs",
     "verify:screenshot": "electron scripts/verify-screenshot.cjs",
-    "verify:gpu": "electron --disable-gpu scripts/verify-gpu.cjs"
+    "verify:gpu": "electron --disable-gpu scripts/verify-gpu.cjs",
+    "verify:dictation-key": "electron --disable-gpu scripts/verify-dictation-key.cjs"
   },
   "engines": {
     "node": ">=22"

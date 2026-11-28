@@ -1189,6 +1189,11 @@ label.key {
   gap: 10px;
   align-items: center;
 }
+.key-row input { min-width: 0; }
+#save-key { flex-shrink: 0; }
+#save-key.key-is-saved:disabled { color: var(--muted); background: var(--soft); border-color: var(--line); opacity: 1; cursor: default; }
+.key-remove-btn { width: 32px; height: 32px; flex: 0 0 32px; padding: 0; display: grid; place-items: center; border: 1px solid var(--line); border-radius: 50%; background: transparent; color: var(--muted); }
+.key-remove-btn:hover:not(:disabled) { color: var(--fg); background: var(--soft); }
 
 label.key input, .onboard-input {
   flex: 1;

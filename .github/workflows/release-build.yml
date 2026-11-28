@@ -19,6 +19,7 @@ jobs:
       - run: npm test
       - run: npm run verify:settings
       - run: npm run verify:gpu
+      - run: npm run verify:dictation-key
       - run: npm run dist
       - run: npm run dist:local -- --prepackaged=release/win-unpacked
       - run: node scripts/verify-package.cjs release/win-unpacked

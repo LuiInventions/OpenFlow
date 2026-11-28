@@ -23,6 +23,8 @@ const state = {
   confirmDeleteCommandId: null,
   confirmSttEngine: null,
   askKey: false,
+  apiKeyBusy: "",
+  apiKeyError: "",
   onboardingStep: null,
   onboardingKey: "",
   onboardingBusy: false,
@@ -275,7 +277,10 @@ async function load(pending) {
   const apiKeyDraft = document.querySelector("#api-key")?.value || "";
   if (pending?.parakeetDownload) state.view = "settings";
   render();
-  if (apiKeyDraft && document.querySelector("#api-key")) document.querySelector("#api-key").value = apiKeyDraft;
+  if (apiKeyDraft && !settings.hasKey && state.apiKeyBusy !== "removing" && document.querySelector("#api-key")) {
+    document.querySelector("#api-key").value = apiKeyDraft;
+    updateApiKeyControls();
+  }
   // Focus the key field only when the app explicitly asks for a key (window opened
   // for a missing key), never on the reloads that follow every settings click.
   if (pending?.askKey && state.askKey && state.view === "settings" && !state.onboardingStep) {
@@ -286,19 +291,48 @@ async function load(pending) {
 
 async function saveApiKey() {
   const key = document.querySelector("#api-key");
-  if (!key) return;
+  if (!key || state.apiKeyBusy || state.desk?.settings.hasKey) return;
   const value = key.value.trim();
   if (!value) return;
-  const saveKeyBtn = document.querySelector("#save-key");
-  if (saveKeyBtn) {
-    saveKeyBtn.disabled = true;
-    saveKeyBtn.textContent = "Checking…";
-    saveKeyBtn.classList.add("saved");
+  state.apiKeyBusy = "saving"; state.apiKeyError = "";
+  updateApiKeyControls();
+  try {
+    await window.openflow.dispatch("settings.save", { apiKey: value, onboardingDone: true });
+    key.value = "";
+    state.askKey = false;
+  } catch {
+    state.apiKeyError = "The key could not be saved. Please try again.";
+  } finally {
+    state.apiKeyBusy = "";
+    await load();
   }
-  await window.openflow.dispatch("settings.save", { apiKey: value, onboardingDone: true });
-  key.value = "";
-  state.askKey = false;
-  await load();
+}
+
+async function removeApiKey() {
+  if (state.apiKeyBusy || !state.desk?.settings.hasKey) return;
+  state.apiKeyBusy = "removing"; state.apiKeyError = "";
+  const key = document.querySelector("#api-key");
+  if (key) key.value = "";
+  updateApiKeyControls();
+  try { await window.openflow.dispatch("settings.save", { apiKey: "" }); }
+  catch { state.apiKeyError = "The saved key could not be removed. Please try again."; }
+  finally {
+    state.apiKeyBusy = "";
+    await load();
+    if (!state.desk?.settings.hasKey) document.querySelector("#api-key")?.focus();
+  }
+}
+
+function updateApiKeyControls() {
+  const key = document.querySelector("#api-key"), save = document.querySelector("#save-key"), remove = document.querySelector("#remove-key");
+  if (!key || !save) return;
+  const saved = Boolean(state.desk?.settings.hasKey), busy = Boolean(state.apiKeyBusy);
+  key.readOnly = saved || busy;
+  if (saved) key.value = "";
+  save.disabled = saved || busy || !key.value.trim();
+  save.textContent = state.apiKeyBusy === "removing" ? "Removing…" : busy ? "Checking…" : saved ? "Saved" : "Save Key";
+  save.classList.toggle("key-is-saved", saved && !busy);
+  if (remove) { remove.hidden = !saved; remove.disabled = busy; }
 }
 
 function render() {
@@ -335,7 +369,7 @@ function render() {
   if (state.view === "settings") refreshAudioInputs().catch(() => {});
   const key = view.querySelector("#api-key");
   if (key) {
-    key.addEventListener("change", saveApiKey);
+    key.addEventListener("input", updateApiKeyControls);
     key.addEventListener("keydown", (event) => {
       if (event.key === "Enter") {
         event.preventDefault();
@@ -347,6 +381,8 @@ function render() {
   if (saveKeyBtn) {
     saveKeyBtn.addEventListener("click", saveApiKey);
   }
+  view.querySelector("#remove-key")?.addEventListener("click", removeApiKey);
+  updateApiKeyControls();
 }
 
 function shortcutKeysHtml(labels) {
@@ -783,11 +819,12 @@ function settingsHtml() {
   const dictationCard = `<div class="settings-card"><div class="section-label">Dictation</div><div class="shortcut-grid" role="radiogroup" aria-label="Dictation Shortcut">${shortcutHtml}</div><div class="mode-toggle-card"><div class="mode-toggle-copy"><strong>${modeTitle}</strong><span>${modeDesc}</span></div><div class="mode-slider-wrap"><span class="mode-slider-label${!isToggle ? " active" : ""}">Hold</span><button type="button" class="switch-btn" role="switch" data-dictation-mode-toggle aria-checked="${isToggle ? "true" : "false"}" aria-label="Toggle between Hold to Dictate and Press to Start/Stop"><span class="switch-thumb"></span></button><span class="mode-slider-label${isToggle ? " active" : ""}">Start / Stop</span></div></div>${soundCard}${inputCard}</div>`;
   const dark = settings.theme !== "light";
   const styleCard = `<div class="settings-card"><div class="section-label">Style</div><div class="mode-toggle-card"><div class="mode-toggle-copy"><strong>Light / Dark</strong><span>Choose a light or dark appearance.</span></div><div class="mode-slider-wrap"><span class="mode-slider-label${!dark ? " active" : ""}">Light</span><button type="button" class="switch-btn" role="switch" data-theme-toggle aria-checked="${dark ? "true" : "false"}" aria-label="Dark mode"><span class="switch-thumb"></span></button><span class="mode-slider-label${dark ? " active" : ""}">Dark</span></div></div></div>`;
-  const hint = settings.hasKey ? "Saved locally (enter a new key to replace)" : "sk-... (optional with Parakeet v3)";
+  const hint = settings.hasKey ? "Saved locally" : "sk-... (optional with Parakeet v3)";
   const ask = (sttEngine === "openai" && !settings.hasKey)
     ? `<div class="prompt-banner">Please enter your OpenAI API key to use cloud speech recognition, or switch to Parakeet v3 (Local).</div>`
     : "";
-  const keyBlock = `<div class="api-key-block">${ask}<label class="key">OpenAI API Key ${sttEngine === "parakeet" ? "(Optional)" : ""}<div class="key-row"><input id="api-key" type="password" autocomplete="off" spellcheck="false" placeholder="${esc(hint)}"><button type="button" id="save-key" class="btn-primary">Save Key</button></div></label>${apiKeyMessage(settings) ? `<p class="api-key-status" role="status">${esc(apiKeyMessage(settings))}</p>` : ""}${apiKeyRetry(settings)}</div>`;
+  const keyMessage = state.apiKeyError || apiKeyMessage(settings);
+  const keyBlock = `<div class="api-key-block">${ask}<label class="key">OpenAI API Key ${sttEngine === "parakeet" ? "(Optional)" : ""}<div class="key-row"><input id="api-key" type="password" autocomplete="off" spellcheck="false" placeholder="${esc(hint)}"${settings.hasKey ? " readonly" : ""}><button type="button" id="save-key" class="btn-primary" disabled>${settings.hasKey ? "Saved" : "Save Key"}</button><button type="button" id="remove-key" class="key-remove-btn" aria-label="Remove saved API key" title="Remove saved API key"${settings.hasKey ? "" : " hidden"}><svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"/></svg></button></div></label>${keyMessage ? `<p class="api-key-status" role="status">${esc(keyMessage)}</p>` : ""}${apiKeyRetry(settings)}</div>`;
   const sttCard = `<div class="settings-card models-settings-card"><div class="section-label">Models</div>${sttCardsHtml(sttEngine)}${improvementSwitches(settings)}${keyBlock}</div>`;
 
   // Floating Bubble Appearance
@@ -986,7 +1023,7 @@ function improvementSwitches(settings, prefix = "", compact = false) {
   return `<div class="improvement-switches">${compact ? "" : '<div class="section-label">Notes &amp; Dictation</div>'}${compact ? "" : gpuSwitchHtml(settings)}${[
     ["Improve Notes", "note-improve", settings.noteImproveEnabled !== false, compact ? "Polish and rewrite notes using the sparkle button." : "Rewrite and polish your notes with AI. Use the sparkle button inside a note."],
     ["Improve Dictation", "dictation-cleanup", settings.dictationCleanupEnabled === true, compact ? "Compress or polish dictated text before pasting. Choose Compact or Polish in the bubble." : "Compress dictated text without losing meaningful information before pasting. Choose Original, Compact dictation, or Polish dictation from the bubble menu."],
-  ].map(([label, feature, enabled, description]) => { const usable = ready && (feature !== "dictation-cleanup" || settings.sttEngine === "openai"); return `<div class="mode-toggle-card improvement-switch-row"><div class="improvement-switch-copy mode-toggle-copy"><div class="improvement-switch-heading"><strong>${label}</strong><span class="api-only">(API only)</span></div><p id="${prefix}${feature}-help">${description}</p></div><button type="button" class="switch-btn" role="switch" data-${feature}-enabled aria-checked="${usable && enabled}" aria-label="${label}" aria-describedby="${prefix}${feature}-help"${usable ? "" : " disabled"}><span class="switch-thumb"></span></button></div>`; }).join("")}${modelRow}</div>`;
+  ].map(([label, feature, enabled, description]) => { const usable = ready; return `<div class="mode-toggle-card improvement-switch-row"><div class="improvement-switch-copy mode-toggle-copy"><div class="improvement-switch-heading"><strong>${label}</strong><span class="api-only">(API only)</span></div><p id="${prefix}${feature}-help">${description}</p></div><button type="button" class="switch-btn" role="switch" data-${feature}-enabled aria-checked="${usable && enabled}" aria-label="${label}" aria-describedby="${prefix}${feature}-help"${usable ? "" : " disabled"}><span class="switch-thumb"></span></button></div>`; }).join("")}${modelRow}</div>`;
 }
 
 function paintCommandEditor() {

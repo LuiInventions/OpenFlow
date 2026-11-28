@@ -1,0 +1,94 @@
+"use strict";
+// Production settings IPC, key persistence, cleanup and renderer; synthetic key,
+// mocked provider responses and speech hardware. No network/audio/desktop paste.
+const { app, BrowserWindow } = require("electron");
+const assert = require("node:assert/strict"), fs = require("node:fs"), path = require("node:path"), Module = require("node:module");
+const root = path.resolve(__dirname,".."), evidence = path.join(root,".cache","dictation-key-verification");
+fs.mkdirSync(evidence,{recursive:true});
+app.setPath("userData",fs.mkdtempSync(path.join(evidence,"profile-")));
+process.env.OPENFLOW_SMOKE="1";
+const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+app.whenReady().then(async()=>{
+  let win;
+  try {
+    let checks=0, improvements=0;
+    global.__openflowTestFetch=async(_url,init)=>{
+      const body=JSON.parse(init.body);await pause(30);
+      const cleaning=body.response_format?.json_schema?.name==="dictation_cleanup";
+      if(cleaning)improvements++;else checks++;
+      return {ok:true,json:async()=>({choices:[{message:{content:cleaning?JSON.stringify({text:"Hallo Welt."}):"OK"}}],usage:{prompt_tokens:20,completion_tokens:5}})};
+    };
+    const filename=path.join(root,"electron/main.cjs"),loaded=new Module(filename,module);
+    loaded.filename=filename;loaded.paths=Module._nodeModulePaths(path.dirname(filename));
+    const source=fs.readFileSync(filename,"utf8").split("const gotLock = app.requestSingleInstanceLock();")[0]
+      .replace("const apiFetch = (...args) => electronNet.fetch(...args);","const apiFetch = (...args) => global.__openflowTestFetch(...args);");
+    loaded._compile(source+`
+      store=createStore(path.join(app.getPath("userData"),"openflow.json"));
+      store.updateSettings({onboardingDone:true,aiFeaturesOnboardingDone:true,noteImproveOnboardingDone:true,noteImproveOnboardingRelease:"1.5.6"});
+      cachedApiKey="";
+      const pasted=[],configs=[],keyWrites=[];let rejectNextKeyWrite=false;
+      pasteText=async(text,target)=>pasted.push({text,target});
+      const saveSettings=actions["settings.save"];
+      actions["settings.save"]=payload=>{if(Object.hasOwn(payload||{},"apiKey")){if(rejectNextKeyWrite){rejectNextKeyWrite=false;throw new Error("Synthetic key persistence failure");}keyWrites.push(Boolean(payload.apiKey));}return saveSettings(payload);};
+      overlayWindow={isDestroyed:()=>false,isVisible:()=>true,setOpacity(){},setIgnoreMouseEvents(){},webContents:{isLoading:()=>false,send:(_event,value)=>configs.push(value)}};
+      module.exports={actions,store,readKey,keyPath,commitTranscript,pasted,configs,keyWrites,setWindow:win=>mainWindow=win,failNextKeyChange:()=>rejectNextKeyWrite=true};`,filename);
+    const api=loaded.exports,gpu=require("../src/gpu"),parakeet=require("../src/parakeet");let device="cpu";
+    gpu.status=()=>({available:true,installed:true,checked:true,device:{name:"Test GPU",build:"cuda11"}});gpu.detect=async()=>gpu.status();
+    parakeet.getStatus=()=>({installed:true,state:"ready",device});parakeet.isModelInstalled=()=>true;parakeet.switchDevice=async next=>{device=next;};
+    win=new BrowserWindow({show:false,width:820,height:900,webPreferences:{preload:path.join(root,"electron/preload.cjs"),contextIsolation:true,backgroundThrottling:false}});
+    api.setWindow(win);await win.loadFile(path.join(root,"renderer/index.html"));
+    const js=code=>win.webContents.executeJavaScript(code);
+    const until=async code=>{for(let i=0;i<200;i++){if(await js(code))return;await pause(15);}throw new Error(`Timed out: ${code}`);};
+    await until("Boolean(state.desk)");await js("state.view='settings';render()");
+    assert.equal(await js("document.querySelector('#save-key').disabled"),true);
+    await js("document.querySelector('#api-key').value='sk-openflow-synthetic-a';document.querySelector('#api-key').dispatchEvent(new Event('input'));document.querySelector('#api-key').dispatchEvent(new Event('change'))");
+    await pause(60);assert.equal(api.keyWrites.length,0,"Typing/blur must not save without Save Key or Enter");
+    api.failNextKeyChange();await js("document.querySelector('#save-key').click()");
+    await until("!state.apiKeyBusy && Boolean(state.apiKeyError)");
+    assert.equal(fs.existsSync(api.keyPath()),false);
+    assert.equal(await js("!document.querySelector('#save-key').disabled && document.querySelector('#api-key').value==='sk-openflow-synthetic-a'"),true);
+    await js("document.querySelector('#save-key').click();saveApiKey()");
+    await until("!state.apiKeyBusy && document.querySelector('#save-key')?.textContent==='Saved'");
+    assert.equal(checks,1);assert.deepEqual(api.keyWrites,[true]);assert.equal(fs.existsSync(api.keyPath()),true);
+    assert.equal(await js("document.querySelector('#save-key').disabled && !document.querySelector('#remove-key').hidden && document.querySelector('#api-key').readOnly && document.querySelector('#api-key').value===''") ,true);
+    await js("document.querySelector('#save-key').click();saveApiKey();load()");assert.equal(checks,1);
+
+    await api.actions["settings.save"]({dictationCleanupEnabled:true,dictationCleanupMode:"polished"});
+    for(const target of ["cpu","gpu"]){
+      await api.actions["settings.save"]({sttEngine:"openai"});
+      await api.actions["settings.save"]({sttEngine:"parakeet"});
+      await api.actions["parakeet.device.switch"]({device:target,confirmed:true});
+      await js("load()");
+      assert.equal(await js("!document.querySelector('[data-dictation-cleanup-enabled]').disabled && document.querySelector('[data-dictation-cleanup-enabled]').getAttribute('aria-checked')==='true'"),true);
+      assert.equal(api.configs.at(-1).dictationCleanupEnabled,true,"Bubble supports local STT");
+      for(const mode of ["compact","polished"]){
+        await api.actions["settings.save"]({dictationCleanupMode:mode});
+        const result=await api.commitTranscript("Ähm, hallo Welt.",{text:"Ähm, hallo Welt.",usedPhrases:[],followUps:[]},{paste:true,sttEngine:"parakeet",targetHwnd:123});
+        assert.equal(result.text,"Hallo Welt.");assert.equal(result.history.stt_engine,"parakeet");assert.equal(result.history.cleanup_status,"cleaned");assert.equal(result.history.cleanup_provider,"openai");assert.equal(result.history.cleanup_mode,mode);
+      }
+    }
+    assert.equal(improvements,4);assert.equal(api.pasted.length,4);
+    assert.equal(require("../src/store").createStore(path.join(app.getPath("userData"),"openflow.json")).getSettings().dictationCleanupEnabled,true);
+    for(const width of [820,720])for(const theme of ["dark","light"]){
+      win.setContentSize(width,900);await js(`document.documentElement.dataset.theme='${theme}';render();document.querySelector('.api-key-block').scrollIntoView({block:'center'})`);
+      assert.equal(await js("(()=>{const r=document.querySelector('.key-row').getBoundingClientRect();return [...document.querySelector('.key-row').children].every(el=>{const b=el.getBoundingClientRect();return b.left>=r.left&&b.right<=r.right+1})})()"),true);
+      win.showInactive();await pause(100);fs.writeFileSync(path.join(evidence,`saved-key-${theme}-${width}.png`),(await win.webContents.capturePage()).toPNG());win.hide();
+    }
+    api.failNextKeyChange();await js("document.querySelector('#remove-key').click()");
+    await until("!state.apiKeyBusy && Boolean(state.apiKeyError)");
+    assert.equal(fs.existsSync(api.keyPath()),true);
+    assert.equal(await js("state.desk.settings.hasKey && !document.querySelector('#remove-key').disabled && document.querySelector('#save-key').textContent==='Saved'"),true);
+    await js("document.querySelector('#remove-key').click();removeApiKey()");
+    await until("!state.apiKeyBusy && !state.desk.settings.hasKey");
+    assert.equal(api.readKey(),"");assert.equal(fs.existsSync(api.keyPath()),false);assert.equal(api.configs.at(-1).dictationCleanupEnabled,false);
+    assert.equal(await js("document.querySelector('#api-key').value==='' && !document.querySelector('#api-key').readOnly && document.querySelector('#remove-key').hidden && document.querySelector('#save-key').textContent==='Save Key' && document.querySelector('[data-dictation-cleanup-enabled]').disabled"),true);
+    const count=improvements;
+    const raw=await api.commitTranscript("Ähm, hallo Welt.",{text:"Ähm, hallo Welt.",usedPhrases:[],followUps:[]},{paste:true,sttEngine:"parakeet",targetHwnd:123});
+    assert.equal(raw.text,"Ähm, hallo Welt.");assert.equal(improvements,count);
+    await js("document.querySelector('#api-key').value='sk-openflow-synthetic-b';document.querySelector('#api-key').dispatchEvent(new Event('input'));document.querySelector('#api-key').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}))");
+    await until("!state.apiKeyBusy && state.desk.settings.hasKey");assert.equal(api.readKey(),"sk-openflow-synthetic-b");assert.equal(checks,2);assert.deepEqual(api.keyWrites,[true,false,true]);
+    await js("document.querySelector('#remove-key').click()");await until("!state.apiKeyBusy && !state.desk.settings.hasKey");
+    console.log(JSON.stringify({verified:true,parakeetDevices:["cpu","gpu"],cleanupModes:["compact","polished"],improvementRequests:improvements,savedState:true,duplicateSaveBlocked:true,removeClearsStoredKey:true,keyPersistenceFailureRecovery:true,replacementWithEnter:true,layouts:4,noNetwork:true}));
+    win.destroy();app.exit(0);
+  }catch(error){console.error(error);if(win&&!win.isDestroyed())win.destroy();app.exit(1);}
+});
