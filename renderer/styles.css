@@ -2482,12 +2482,12 @@ button.saved {
 
 /* Local speech device selection and its installation dialog. */
 .gpu-switch-row { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 16px; }
-.gpu-switch-row > .processing-speeds { grid-column: 1 / -1; margin-top: 3px; }
+.gpu-switch-row > .processing-speeds { grid-column: 1 / -1; grid-row: 2; margin-top: 3px; }
 .gpu-model-info { position: absolute; top: 12px; right: 14px; display: flex; z-index: 1; }
 .gpu-model-tooltip { position: absolute; right: 0; bottom: calc(100% + 8px); width: 250px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--fg); box-shadow: var(--shadow-sm); font-size: 11px; line-height: 1.4; visibility: hidden; opacity: 0; pointer-events: none; }
 .gpu-model-info:hover .gpu-model-tooltip,
 .gpu-model-info:focus-within .gpu-model-tooltip { visibility: visible; opacity: 1; }
-.gpu-switch-row .mode-slider-wrap { flex-shrink: 0; }
+.gpu-switch-row .mode-slider-wrap { grid-column: 2; grid-row: 1 / 3; align-self: center; flex-shrink: 0; }
 .gpu-dialog { max-width: 520px; max-height: calc(100vh - 48px); overflow-y: auto; scrollbar-width: none; overscroll-behavior: contain; }
 .gpu-dialog::-webkit-scrollbar { display: none; width: 0; height: 0; }
 .gpu-dialog [hidden] { display: none; }
@@ -2498,7 +2498,7 @@ body:has(#gpu-modal:not([hidden])) main { overflow-y: hidden; }
 .processing-speeds { display: flex; flex-wrap: nowrap; align-items: center; gap: 8px; margin-top: 5px; font-size: 11px; line-height: 1.4; }
 .processing-speed { display: inline-flex; align-items: baseline; gap: 5px; color: var(--muted); }
 .processing-speed + .processing-speed { padding-left: 10px; border-left: 1px solid var(--line); }
-.processing-speed strong { font-weight: 500; font-variant-numeric: tabular-nums; }
+.processing-speed strong { font-weight: 600; font-variant-numeric: tabular-nums; }
 .processing-speed.is-selected strong { color: var(--fg); }
 .processing-speeds .processing-speed-label { font-size: 10.5px; font-weight: 500; white-space: nowrap; }
 .speed-measuring { white-space: nowrap; }
