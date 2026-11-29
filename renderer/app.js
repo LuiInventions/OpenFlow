@@ -710,20 +710,24 @@ function referenceAccuracyRows(engine) {
 
 function parakeetSpeed(model, device) {
   const result = model.speeds?.[device];
+  if (result?.state === "measuring") return { label: "Measuring", measuring: true, bar: 0, hint: "Local speed check in progress. Your recordings take priority." };
   if (result?.state === "measured" && result.estimated === false && Number.isFinite(result.speedX) && result.speedX > 0) {
-    return { label: speedLabel(result.speedX), bar: speedBarPercent(result.speedX), hint: "Verified on this PC: median of the medians for 10, 30 and 60 second speech files, with at least ten measurements per length across two consistent blocks. Timed inside the speech worker; loading and warm-up excluded. Speed bars use a 100× real-time scale." };
+    return { label: speedLabel(result.speedX), bar: speedBarPercent(result.speedX), hint: "Verified on this PC: median of repeated measurements for 10, 30 and 60 second speech files across two consistent blocks. Timed inside the speech worker; loading and warm-up excluded. Speed bars use a 100× real-time scale." };
   }
   if (Number.isFinite(result?.previousSpeedX) && result.previousSpeedX > 0) return { label: speedLabel(result.previousSpeedX), bar: speedBarPercent(result.previousSpeedX), hint: "Previous verified speed. A new measurement has not yet been verified; inconsistent results do not replace this value. Real performance changes are shown once confirmed by repeated measurements." };
-  if (result?.state === "provisional" && Number.isFinite(result.speedX) && result.speedX > 0) return { label: `≈${speedLabel(result.speedX)}`, bar: speedBarPercent(result.speedX), hint: "Provisional: repeated measurements varied by more than the 5% stability target. Automatic rechecks are limited to two attempts per app session. This is not yet a verified speed." };
-  if (result?.state === "measuring") return { label: "Measuring…", bar: 0, hint: "Repeated automatic speed check in progress; this can take a few minutes. Your recordings take priority." };
+  if (result?.state === "provisional" && Number.isFinite(result.speedX) && result.speedX > 0) return { label: `≈${speedLabel(result.speedX)}`, bar: speedBarPercent(result.speedX), hint: "Provisional: this speed check did not meet the 5% stability target. The approximate result is retained without another background run." };
   const range = PARAKEET_SPEED_RANGES[device];
   return { label: `≈${range[0]}–${range[1]}×`, bar: range.map(speedBarPercent), hint: "Indicative reference range, not hardware limits. Actual speed can be outside this range. The shaded bar marks this range on a 100× real-time scale. An automatic local check starts once the model is installed, without waiting for low system load." };
+}
+
+function speedValueHtml(speed) {
+  return speed.measuring ? '<span class="speed-measuring">Measuring<span class="speed-measuring-dots" aria-hidden="true"><span>.</span><span>.</span><span>.</span></span></span>' : speed.label;
 }
 
 function parakeetMetricsHtml(model) {
   const device = model.device === "gpu" ? "gpu" : "cpu";
   const speed = parakeetSpeed(model, device);
-  return engineMetricsHtml([...referenceAccuracyRows("parakeet"), [`Speed (${device.toUpperCase()})`, speed.label, speed.bar, speed.hint]]);
+  return engineMetricsHtml([...referenceAccuracyRows("parakeet"), [`Speed (${device.toUpperCase()})`, speedValueHtml(speed), speed.bar, speed.hint]]);
 }
 
 // All speed bars share a 100× real-time scale, including the API reference.
@@ -739,7 +743,7 @@ function processingSpeedsHtml(settings) {
   const model = settings.parakeet || {};
   return `<div class="processing-speeds" data-processing-speeds>${["cpu", "gpu"].map(device => {
     const speed = parakeetSpeed(model, device);
-    return `<span class="processing-speed${(settings.parakeetDevice === "gpu" ? "gpu" : "cpu") === device ? " is-selected" : ""}" title="${esc(speed.hint)}"><span>${device.toUpperCase()}</span><strong>${speed.label}</strong></span>`;
+    return `<span class="processing-speed${(settings.parakeetDevice === "gpu" ? "gpu" : "cpu") === device ? " is-selected" : ""}" title="${esc(speed.hint)}"><span>${device.toUpperCase()}</span><strong>${speedValueHtml(speed)}</strong></span>`;
   }).join("")}<span class="processing-speed-label">(Speed)</span></div>`;
 }
 

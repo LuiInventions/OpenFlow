@@ -7,7 +7,7 @@ const { downloadFile } = require("./model-download");
 const { createHost } = require("./parakeet-host");
 const { performance } = require("node:perf_hooks");
 const { createHash } = require("node:crypto");
-const { METHOD, REPEATS, MAX_BLOCKS, summarize } = require("./benchmark-statistics");
+const { METHOD, REPEATS, CPU_REPEATS, MAX_BLOCKS, summarize } = require("./benchmark-statistics");
 const { cpuTimes, cpuUsage, gpuTelemetry } = require("./benchmark-telemetry");
 const gpu = require("./gpu");
 const cpuInfo = os.cpus() || [];
@@ -108,7 +108,8 @@ function measureSpeed(target, userDataPath) {
       job.host = createHost(modelConfig(target, userDataPath), target === "gpu" ? path.join(gpu.nativeDir(userDataPath, card.build), "sherpa-onnx.node") : undefined, card?.uuid || card?.index);
       await job.host.ready();
       const fixtures = require("./benchmark-audio/manifest.json");
-      // Decode and verify once, outside all timed work. Warm each actual shape.
+      // Decode and verify once, outside all timed work. Use one short CPU
+      // warm-up; CUDA additionally warms each input shape before its pilots.
       const audios = fixtures.files.map(fixture => {
         const bytes = fs.readFileSync(path.join(__dirname, "benchmark-audio", fixture.name));
         if (createHash("sha256").update(bytes).digest("hex") !== fixture.sha256) throw new Error("Invalid speed-check audio");
@@ -116,7 +117,7 @@ function measureSpeed(target, userDataPath) {
         if (audio.sampleRate !== 16000 || audio.samples.length !== fixture.durationSeconds * 16000) throw new Error("Invalid speed-check duration");
         return { ...audio, durationSeconds: fixture.durationSeconds };
       });
-      for (const audio of audios) {
+      for (const audio of target === "cpu" ? audios.slice(0, 1) : audios) {
         job.controller.signal.throwIfAborted();
         await job.host.transcribe(audio.samples, audio.sampleRate);
       }
@@ -132,11 +133,12 @@ function measureSpeed(target, userDataPath) {
         }
       }
       const blocks = [];
+      const repeats = target === "cpu" ? CPU_REPEATS : REPEATS;
       for (let block = 0; block < MAX_BLOCKS; block++) {
         const beforeGpu = target === "gpu" ? await gpuTelemetry(card, job.controller.signal) : null;
         const beforeCpu = cpuTimes();
         const samples = [];
-        for (let repeat = 0; repeat < REPEATS; repeat++) for (let i = 0; i < audios.length; i++) {
+        for (let repeat = 0; repeat < repeats; repeat++) for (let i = 0; i < audios.length; i++) {
           job.controller.signal.throwIfAborted();
           // Rotate lengths; no duration is always measured first or last.
           const audio = audios[(i + repeat + block) % audios.length];
@@ -150,7 +152,7 @@ function measureSpeed(target, userDataPath) {
         const afterGpu = target === "gpu" ? await gpuTelemetry(card, job.controller.signal) : null;
         job.controller.signal.throwIfAborted();
         blocks.push({ samples, telemetry: { recordedAt: new Date().toISOString(), cpuUsagePercent: cpuUsage(beforeCpu, afterCpu), gpuBefore: beforeGpu, gpuAfter: afterGpu } });
-        const result = summarize(blocks);
+        const result = summarize(blocks, repeats);
         if (result.stable || blocks.length === MAX_BLOCKS) return result;
       }
     } finally {

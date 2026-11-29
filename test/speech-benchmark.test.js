@@ -50,13 +50,24 @@ test("startup schedules immediately without inspecting external system load",asy
   } finally { clearTimeout(deadline);await f.service.dispose(); }
 });
 
-test("unstable results are provisional, retries are bounded, and real confirmed slowdowns are accepted",async()=>{
+test("complete provisional results are retained without a delayed repeat, including after restart",async()=>{
   let count=0;
-  const f=fixture({unstableRetryMs:0,run:async()=>{count++;return result([.7,1,1.3]);}});
+  const f=fixture({run:async()=>{count++;return result([.7,1,1.3]);}});
+  f.devices({cpu:true,gpu:true});
   await f.service.tick();assert.equal(f.service.status().cpu.state,"provisional");assert.equal(f.service.status().cpu.estimated,true);
-  await f.service.tick();await f.service.tick();assert.equal(count,2);
-  f.hardware("new-hardware");await f.service.tick();assert.equal(count,3,"new hardware resets retry budget");
+  await f.service.tick();
+  for(let n=0;n<5;n++)await f.service.tick();
+  assert.equal(count,2,"one complete run per CPU/GPU, even when provisional");
   await f.service.dispose();
+  const restarted=createSpeechBenchmark(f.options);
+  await restarted.tick();await restarted.tick();assert.equal(count,2,"restart preserves completed provisional results");
+  assert.equal(restarted.status().cpu.state,"provisional");assert.equal(restarted.status().gpu.state,"provisional");
+  await restarted.dispose();
+  f.hardware("new-hardware");
+  const changed=createSpeechBenchmark(f.options);await changed.tick();assert.equal(count,3,"changed hardware needs a new measurement");await changed.dispose();
+});
+
+test("real confirmed slowdowns replace prior speeds while unstable updates preserve them",async()=>{
   const g=fixture();await g.service.tick();await g.service.dispose();
   const update=createSpeechBenchmark({...g.options,version:"new",run:async()=>result([.5,.5])});
   assert.equal(update.status().cpu.previousSpeedX,10);
@@ -65,6 +76,21 @@ test("unstable results are provisional, retries are bounded, and real confirmed 
   const provisional=createSpeechBenchmark({...g.options,version:"later",run:async()=>result([.7,1,1.3])});
   await provisional.tick();assert.equal(provisional.status().cpu.previousSpeedX,5,"unstable values preserve the last confirmed result");
   assert.equal(provisional.status().cpu.state,"provisional");await provisional.dispose();
+});
+
+test("short CPU blocks retain outlier resistance and the 5 percent stability checks",()=>{
+  const short=result([1,1],3);
+  assert.equal(validResult(short),true);assert.equal(short.stable,true);assert.equal(short.samples[0].count,6);
+  short.blocks[0].samples[0].elapsedMs*=10;short.blocks[0].samples[0].speedX/=10;
+  const isolated=summarize(short.blocks,3);
+  assert.equal(isolated.speedX,10);assert.equal(isolated.stable,true);
+  assert.equal(result([1,1.3,1.6],3).stable,false,"drift must not become a verified speed");
+  const noisy=result([1,1],3);
+  for(const block of noisy.blocks)for(let i=0;i<block.samples.length;i++){
+    const sample=block.samples[i];sample.speedX*=[.8,1,1.2][Math.floor(i/3)];sample.elapsedMs=sample.durationSeconds*1000/sample.speedX;
+  }
+  assert.equal(summarize(noisy.blocks,3).stable,false,"within-block noise remains provisional");
+  assert.equal(validResult({...short,repeats:2}),false);
 });
 
 test("all bundled files contain exactly 10, 30 and 60 seconds of non-silent 16 kHz audio", () => {

@@ -48,9 +48,11 @@ model download queues the check without waiting for low system load. Active
 OpenFlow recordings, model loading and device changes still take priority.
 
 The normal-priority worker uses the same model/configuration as dictation. Each
-10, 30 and 60 second speech fixture is warmed once before timing. Two blocks each
-run every length five times in rotating order. Each duration's median is computed
-from the last two blocks (ten measurements), then the median of those three
+10, 30 and 60 second speech fixture is timed in rotating order. CPU uses one
+untimed 10-second warm-up and three repetitions per length in each block; GPU
+warms every shape and uses five repetitions. Two consistent blocks provide six
+CPU or ten GPU measurements per length. Each duration's median is computed
+from the last two blocks, then the median of those three
 medians becomes the displayed speed. Timing is inside the worker around stream
 creation, waveform acceptance and native decode. IPC round-trip time is recorded
 separately; model loading, file verification and warm-up are excluded. Fast GPU
@@ -62,7 +64,9 @@ Both blocks must have per-length median absolute deviations within 5%, and their
 medians must agree within 5% for every length. A third block can establish a
 stable consecutive pair. Otherwise the value is explicitly provisional; a prior
 verified result for matching hardware/model/method remains visible with an
-explanation. One later automatic recheck is allowed per app session. Genuine
+explanation. Each installed device completes one run per app version and hardware
+identity; provisional results are cached too, without a later automatic repeat.
+Interrupted work can resume, and a newly installed GPU gets its own first run. Genuine
 slowdowns are accepted when repeat measurements confirm them. This stability
 criterion is not a guarantee across different power, temperature or load states.
 

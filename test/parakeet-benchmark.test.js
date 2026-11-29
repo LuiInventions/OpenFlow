@@ -14,7 +14,7 @@ function fixture({blocked=false,drift=false,speedFactor=1}={}) {
       let rejectPending;
       const host={config,nativePath,deviceId,options,lengths:[],measured:[],iterations:[],stopped:false,ready:async()=>{},isRunning:()=>!host.stopped,
         transcribe:async samples=>{host.lengths.push(samples.length);if(blocked)return new Promise((_,reject)=>{rejectPending=reject;});return {text:"discard this benchmark transcript"};},
-        measure:async(samples,rate,iterations)=>{const factor=drift?1+Math.floor(host.measured.length/15)*.3:1;host.measured.push(samples.length);host.iterations.push(iterations);return {elapsedMs:({160000:1000,480000:2000,960000:10000})[samples.length]/factor/speedFactor};},
+        measure:async(samples,rate,iterations)=>{const factor=drift?1+Math.floor(host.measured.length/(config.modelConfig.provider==='cpu'?9:15))*.3:1;host.measured.push(samples.length);host.iterations.push(iterations);return {elapsedMs:({160000:1000,480000:2000,960000:10000})[samples.length]/factor/speedFactor};},
         stop:async()=>{host.stopped=true;rejectPending?.(new Error("worker stopped"));}};
       hosts.push(host);return host;
     }};
@@ -45,7 +45,18 @@ test("inconsistent blocks get one additional block and remain explicitly provisi
   const {model,hosts}=fixture({drift:true});
   const result=await model.measureSpeed("cpu","profile");
   assert.equal(result.stable,false);assert.equal(result.blocks.length,3);
-  assert.equal(hosts[0].measured.length,45);assert.equal(hosts[0].stopped,true);
+  assert.equal(hosts[0].measured.length,27);assert.equal(hosts[0].stopped,true);
+});
+
+test("CPU work is roughly halved while retaining all lengths and two consistent blocks",async()=>{
+  const {model,hosts}=fixture();
+  const result=await model.measureSpeed("cpu","profile"),host=hosts[0];
+  assert.deepEqual(host.lengths,[160000],"one short CPU warm-up outside the timed samples");
+  assert.equal(host.measured.length,18);assert.equal(result.blocks.length,2);assert.equal(result.stable,true);
+  for(const sample of result.samples)assert.equal(sample.count,6);
+  const work=[...host.lengths,...host.measured].reduce((sum,length)=>sum+length/16000,0);
+  assert.ok(work/1100>=.45&&work/1100<=.6,`CPU audio work ratio ${work/1100}`);
+  assert.equal(result.speedX,10);assert.equal(host.stopped,true);
 });
 test("fast GPU samples use an adaptive native timing window without adding IPC to speed",async()=>{
   const {model,hosts}=fixture({speedFactor:10});

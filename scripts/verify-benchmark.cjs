@@ -36,6 +36,12 @@ app.whenReady().then(async()=>{
   api.setWindow(win);await win.loadFile(path.join(root,"renderer/index.html"));
   const js=code=>win.webContents.executeJavaScript(code);
   const until=async(code,seconds=25)=>{for(let n=0;n<seconds*50;n++){if(await js(code))return;await pause(20);}throw new Error(`Timed out: ${code}`);};
+  const checkDots=async()=>{
+   const dots=await js(`(()=>{const group=document.querySelector('[data-processing-speeds] .speed-measuring-dots'),dots=[...group.children];return {count:dots.length,hidden:group.getAttribute('aria-hidden'),names:dots.map(dot=>getComputedStyle(dot).animationName),delays:dots.map(dot=>getComputedStyle(dot).animationDelay)};})()`);
+   assert.equal(dots.count,3);assert.equal(dots.hidden,"true");assert.deepEqual(dots.names,Array(3).fill("speed-dot-bob"));assert.deepEqual(dots.delays,["0s","0.14s","0.28s"]);
+   const lift=await js(`(()=>{const dot=document.querySelector('[data-processing-speeds] .speed-measuring-dots > span'),animation=dot.getAnimations()[0];animation.pause();animation.currentTime=0;const before=dot.getBoundingClientRect().top;animation.currentTime=360;const distance=before-dot.getBoundingClientRect().top;animation.play();return distance;})()`);
+   assert.ok(lift>1.5&&lift<=2.1,`Subtle two-pixel dot lift: ${lift}`);
+  };
   await until("Boolean(state.desk)");
   await js("state.view='settings';state.sttInfoParakeet=true;state.sttInfoOpenai=true;load()");
   assert.match(await js("document.querySelector('[data-processing-speeds]').textContent"),/CPU.*5–35×.*GPU.*50–100×/);
@@ -49,6 +55,9 @@ app.whenReady().then(async()=>{
   assert.deepEqual(calls,["cpu"]);
   api.syncEngine();assert.equal(backgroundStarts,0,"scheduled engine warm-up must not cancel the immediate benchmark");
   assert.match(await js("document.querySelector('[data-processing-speeds]').textContent"),/Measuring/);
+  await checkDots();
+  await js("new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))");
+  fs.writeFileSync(path.join(evidence,"measuring-cpu.png"),(await win.webContents.capturePage()).toPNG());
   api.setBusy(true);api.interrupt();
   await until("state.desk.settings.parakeet.speeds?.cpu?.state==='pending'");
   assert.equal(fs.existsSync(path.join(app.getPath("userData"),"speech-speed.json")),false);
@@ -63,6 +72,13 @@ app.whenReady().then(async()=>{
   assert.match(await js("document.querySelector('[data-stt-select=parakeet] .engine-info-view').textContent"),/10,0×/);
   assert.equal(await js("document.querySelector('[data-stt-select=parakeet] .engine-metric-row:last-child .engine-bar-fill').style.width"),"10%");
   assert.equal(await js("document.querySelector('#api-key').value"),"unsaved-benchmark-input");
+  await js("window.__measuringModel=state.desk.settings.parakeet;paintModelProgress({...__measuringModel,speeds:{cpu:{state:'measuring',previousSpeedX:10},gpu:{state:'measuring',previousSpeedX:100}}})");
+  win.setContentSize(720,900);
+  assert.equal(await js("document.querySelectorAll('[data-processing-speeds] .speed-measuring-dots').length"),2,"Show current measurement even when an older speed exists");
+  assert.equal(await js("(()=>{const row=document.querySelector('[data-processing-speeds]');return row.scrollWidth<=row.clientWidth+1;})()"),true);
+  await js("new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))");
+  fs.writeFileSync(path.join(evidence,"measuring-both-720.png"),(await win.webContents.capturePage()).toPNG());
+  await js("paintModelProgress(__measuringModel);delete window.__measuringModel");win.setContentSize(820,900);
   await js("window.__verifiedModel=state.desk.settings.parakeet;paintModelProgress({...__verifiedModel,speeds:{...__verifiedModel.speeds,cpu:{state:'provisional',estimated:true,speedX:20,previousSpeedX:10}}})");
   assert.match(await js("document.querySelector('[data-processing-speeds]').textContent"),/CPU.*10,0×/);
   assert.doesNotMatch(await js("document.querySelector('[data-stt-select=parakeet] .engine-info-view').textContent"),/20,0×/);
@@ -73,6 +89,11 @@ app.whenReady().then(async()=>{
   await js("paintModelProgress(__verifiedModel);delete window.__verifiedModel");
   await api.actions["parakeet.device.switch"]({device:"gpu",confirmed:true,install:true});
   await js("load()");await until("state.desk.settings.parakeet.speeds?.gpu?.state==='measuring'");
+  await checkDots();
+  win.webContents.debugger.attach("1.3");
+  await win.webContents.debugger.sendCommand("Emulation.setEmulatedMedia",{features:[{name:"prefers-reduced-motion",value:"reduce"}]});
+  assert.equal(await js("getComputedStyle(document.querySelector('[data-processing-speeds] .speed-measuring-dots > span')).animationName"),"none");
+  await win.webContents.debugger.sendCommand("Emulation.setEmulatedMedia",{features:[]});win.webContents.debugger.detach();
   complete();await until("state.desk.settings.parakeet.speeds?.gpu?.state==='measured'");
   assert.match(await js("document.querySelector('[data-processing-speeds]').textContent"),/CPU.*10,0×.*GPU.*100,0×/);
   assert.match(await js("document.querySelector('[data-stt-select=parakeet] .engine-info-view').textContent"),/100,0×/);
@@ -101,7 +122,7 @@ app.whenReady().then(async()=>{
    assert.equal(await js("getComputedStyle(document.querySelector('.gpu-model-tooltip')).visibility"),"hidden");
   }
   await api.stop();win.destroy();
-  console.log(JSON.stringify({verified:true,automaticStartup:true,interruptedForUser:true,cpuAndGpuMedian:true,installationTrigger:true,cache:true,noHistory:true,unsavedInputPreserved:true,calls}));
+  console.log(JSON.stringify({verified:true,automaticStartup:true,interruptedForUser:true,cpuAndGpuMedian:true,installationTrigger:true,cache:true,noHistory:true,unsavedInputPreserved:true,animatedDotsCpuAndGpu:true,reducedMotion:true,calls}));
   app.exit(0);
  }catch(error){console.error(error);await api?.stop();if(win&&!win.isDestroyed())win.destroy();app.exit(1);}
 });

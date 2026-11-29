@@ -4,11 +4,10 @@ const path = require("node:path");
 
 const { METHOD, median, validResult } = require("./benchmark-statistics");
 
-function createSpeechBenchmark({ userData, version, identity, available, isBusy, run, cancel, onChange = () => {}, onIdle = () => {}, delayMs = 0, retryMs = 1000, unstableRetryMs = 60000 }) {
+function createSpeechBenchmark({ userData, version, identity, available, isBusy, run, cancel, onChange = () => {}, onIdle = () => {}, delayMs = 0, retryMs = 1000 }) {
   const cacheFile = path.join(userData, "speech-speed.json");
   let cache = {}, timer, running = null, closed = false, interrupted = false;
   const states = {};
-  const retryAfter = {};
   const attempts = {};
   const attemptKeys = {};
   try {
@@ -47,15 +46,15 @@ function createSpeechBenchmark({ userData, version, identity, available, isBusy,
       if (!available()[device]) return false;
       const signature = key(device);
       if (attemptKeys[device] !== signature) {
-        attemptKeys[device] = signature; attempts[device] = 0; retryAfter[device] = 0;
+        attemptKeys[device] = signature; attempts[device] = 0;
       }
-      return status()[device].state !== "measured" && (attempts[device] || 0) < 2;
+      // A complete run already includes its stability checks. Keep even a
+      // provisional result across restarts instead of benchmarking again later.
+      const completed = cache[device]?.key === signature && validResult(cache[device].result);
+      return !completed && (attempts[device] || 0) < 1;
     };
-    const next = ["cpu", "gpu"].find(device => needs(device) && Date.now() >= (retryAfter[device] || 0));
-    if (!next) {
-      if (["cpu", "gpu"].some(needs)) schedule(Math.max(1, Math.min(...["cpu", "gpu"].filter(needs).map(device => (retryAfter[device] || 0) - Date.now()))));
-      return;
-    }
+    const next = ["cpu", "gpu"].find(needs);
+    if (!next) return;
     const signature = key(next);
     interrupted = false;
     states[next] = "measuring";
@@ -78,11 +77,9 @@ function createSpeechBenchmark({ userData, version, identity, available, isBusy,
           fs.renameSync(temporary, cacheFile);
         } catch {}
         states[next] = measured.stable ? "measured" : "provisional";
-        if (!measured.stable) retryAfter[next] = Date.now() + unstableRetryMs;
       } catch {
         states[next] = interrupted ? "pending" : "error";
         if (!interrupted) attempts[next] = (attempts[next] || 0) + 1;
-        retryAfter[next] = interrupted ? 0 : Date.now() + 60000;
       } finally {
         if (states[next] === "measuring") states[next] = "pending";
         running = null;
