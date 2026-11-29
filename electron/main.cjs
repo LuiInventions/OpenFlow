@@ -1549,6 +1549,7 @@ const actions = {
     const patch = { noteImproveProvider: "openai", provider: "openai", sttModel: "", ttsModel: "", ttsVoice: "", textModel: "" };
     if (payload && Object.prototype.hasOwnProperty.call(payload, "noteImproveModel")) patch.noteImproveModel = normalizeOpenAIModel(payload.noteImproveModel);
     if (payload && (payload.sttEngine === "parakeet" || payload.sttEngine === "openai")) {
+      if (payload.sttEngine === "openai" && !readKey()) throw new Error("Save an API key before selecting gpt-transcribe.");
       patch.sttEngine = payload.sttEngine;
     }
     const validShortcuts = ["ctrl+win", "ctrl+space", "ctrl+alt", "custom"];

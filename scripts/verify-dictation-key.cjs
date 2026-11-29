@@ -40,9 +40,22 @@ app.whenReady().then(async()=>{
     const js=code=>win.webContents.executeJavaScript(code);
     const until=async code=>{for(let i=0;i<200;i++){if(await js(code))return;await pause(15);}throw new Error(`Timed out: ${code}`);};
     await until("Boolean(state.desk)");await js("state.view='settings';render()");
+    const cardDisabled = "document.querySelector('[data-stt-select=openai]').getAttribute('aria-disabled')==='true'";
+    assert.equal(await js(cardDisabled),true);
+    assert.equal(await js("document.querySelector('[data-stt-select=openai]').tabIndex"),-1);
+    assert.equal(await js("document.querySelector('[data-stt-select=openai]').inert"),true);
+    assert.equal(await js("getComputedStyle(document.querySelector('[data-stt-select=openai]')).opacity"),"0.4");
+    await js("document.querySelector('[data-stt-select=openai]').click();document.querySelector('[data-stt-select=openai]').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}))");
+    assert.equal(await js("state.confirmSttEngine"),null);
+    await assert.rejects(api.actions["settings.save"]({sttEngine:"openai"}),/Save an API key/);
+    assert.equal(api.store.getSettings().sttEngine,"parakeet");
+    await js("state.onboardingStep='ai-features';paintOnboarding();document.querySelector('#onboarding [data-stt-select=openai]').click()");
+    assert.equal(api.store.getSettings().sttEngine,"parakeet","Onboarding cannot select GPT without a saved key");
+    await js("state.onboardingStep=null;render()");
     assert.equal(await js("document.querySelector('#save-key').disabled"),true);
     await js("document.querySelector('#api-key').value='sk-openflow-synthetic-a';document.querySelector('#api-key').dispatchEvent(new Event('input'));document.querySelector('#api-key').dispatchEvent(new Event('change'))");
     await pause(60);assert.equal(api.keyWrites.length,0,"Typing/blur must not save without Save Key or Enter");
+    assert.equal(await js(cardDisabled),true,"An unsaved key does not enable GPT");
     api.failNextKeyChange();await js("document.querySelector('#save-key').click()");
     await until("!state.apiKeyBusy && Boolean(state.apiKeyError) && !document.querySelector('#save-key').disabled");
     assert.equal(fs.existsSync(api.keyPath()),false);
@@ -50,6 +63,10 @@ app.whenReady().then(async()=>{
     await js("document.querySelector('#save-key').click();saveApiKey()");
     await until("!state.apiKeyBusy && document.querySelector('#save-key')?.textContent==='Saved'");
     assert.equal(checks,1);assert.deepEqual(api.keyWrites,[true]);assert.equal(fs.existsSync(api.keyPath()),true);
+    assert.equal(await js(cardDisabled),false,"Saving enables GPT without a restart");
+    await js("document.querySelector('[data-stt-select=openai]').click()");
+    assert.equal(await js("state.confirmSttEngine"),"openai");
+    await js("state.confirmSttEngine=null;paintConfirmModal()");
     assert.equal(await js("document.querySelector('#save-key').disabled && !document.querySelector('#remove-key').hidden && document.querySelector('#api-key').readOnly && document.querySelector('#api-key').value===''") ,true);
     await js("document.querySelector('#save-key').click();saveApiKey();load()");assert.equal(checks,1);
 
@@ -80,6 +97,7 @@ app.whenReady().then(async()=>{
     assert.equal(await js("state.desk.settings.hasKey && !document.querySelector('#remove-key').disabled && document.querySelector('#save-key').textContent==='Saved'"),true);
     await js("document.querySelector('#remove-key').click();removeApiKey()");
     await until("!state.apiKeyBusy && !state.desk.settings.hasKey");
+    assert.equal(await js(cardDisabled),true,"Removing the key immediately disables GPT again");
     assert.equal(api.readKey(),"");assert.equal(fs.existsSync(api.keyPath()),false);assert.equal(api.configs.at(-1).dictationCleanupEnabled,false);
     assert.equal(await js("document.querySelector('#api-key').value==='' && !document.querySelector('#api-key').readOnly && document.querySelector('#remove-key').hidden && document.querySelector('#save-key').textContent==='Save Key' && document.querySelector('[data-dictation-cleanup-enabled]').disabled"),true);
     const count=improvements;

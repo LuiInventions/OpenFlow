@@ -26,6 +26,7 @@ app.whenReady().then(async () => {
     const api = loaded.exports;
     const gpu = require("../src/gpu"), parakeet = require("../src/parakeet");
     let available = false, installed = false, installing = false, currentDevice = "cpu", fail = false, downloadProgress = null;
+    let cpuDownloading = false, cpuInstalled = true;
     const calls = [];
     let finishInstall;
     const device = { name: "NVIDIA GeForce GTX 1080", memoryMb: 8192, build: "cuda11" };
@@ -42,7 +43,7 @@ app.whenReady().then(async () => {
       downloadProgress = {phase:"complete",percent:100,activeFiles:[]};
       installing = false; if (fail) throw new Error("Synthetic interrupted download"); installed = true;
     };
-    parakeet.getStatus = () => ({ device:currentDevice,installed:true,state:"ready",switching:false,speeds:{cpu:{speedX:5.9,estimated:false,state:"measured"},gpu:installed?{speedX:84.2,estimated:false,state:"measured"}:null} });
+    parakeet.getStatus = () => ({ device:currentDevice,installed:cpuInstalled,downloading:cpuDownloading,state:"ready",switching:false,speeds:{cpu:{speedX:5.9,estimated:false,state:"measured"},gpu:installed?{speedX:84.2,estimated:false,state:"measured"}:null} });
     parakeet.isModelInstalled = () => true;
     parakeet.switchDevice = async d => { calls.push(`switch:${d}`); await pause(600); currentDevice = d; };
     await assert.rejects(api.actions["parakeet.device.switch"]({device:"gpu"}), /confirm/);
@@ -72,6 +73,24 @@ app.whenReady().then(async () => {
     await screenshot("disabled-dark.png");
     available = true; await js("load()");
     assert.equal(await js("document.querySelector('[data-gpu-toggle]').disabled"),false);
+    for (const initiallyInstalled of [false,true]) {
+      cpuInstalled = initiallyInstalled; cpuDownloading = true;
+      win.webContents.send("model-install-progress",parakeet.getStatus());
+      await until("document.querySelector('[data-gpu-toggle]').disabled");
+      assert.equal(await js("getComputedStyle(document.querySelector('[data-gpu-toggle]')).opacity"),"0.4");
+      assert.match(await js("document.querySelector('#gpu-device-help').textContent"),/Downloading/);
+      await js("document.querySelector('[data-gpu-toggle]').click();document.querySelector('#api-key').value='unsaved-download-draft'");
+      assert.equal(await js("state.gpuFlow"),null);
+      assert.equal(calls.length,0);
+      await assert.rejects(api.actions["parakeet.device.switch"]({device:"gpu",confirmed:true}),/downloading/);
+      if (!initiallyInstalled) await screenshot("cpu-download-disabled-dark.png");
+      cpuInstalled = true; cpuDownloading = false;
+      win.webContents.send("model-install-progress",parakeet.getStatus());
+      await until("!document.querySelector('[data-gpu-toggle]').disabled");
+      await pause(100);
+      assert.equal(await js("document.querySelector('#api-key').value"),"unsaved-download-draft");
+      assert.equal(await js("getComputedStyle(document.querySelector('[data-gpu-toggle]')).opacity"),"1");
+    }
     await js("document.querySelector('[data-gpu-toggle]').click()");
     assert.equal(calls.length,0,"Opening the switch must perform no work before OK");
     assert.match(await js("document.querySelector('#gpu-modal').textContent"),/Switch Parakeet to GPU/);

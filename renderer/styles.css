@@ -993,8 +993,15 @@ h1 {
   display: flex;
 }
 
-.engine-option:hover {
+.engine-option:not([aria-disabled="true"]):hover {
   border-color: var(--sand-700);
+}
+
+.engine-option[aria-disabled="true"] {
+  opacity: .4;
+  filter: grayscale(1);
+  cursor: default;
+  pointer-events: none;
 }
 
 .engine-option[aria-checked="true"] {
