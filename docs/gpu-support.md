@@ -47,7 +47,11 @@ app version starts checking installed CPU/GPU models immediately, and a complete
 model download queues the check without waiting for low system load. Active
 OpenFlow recordings, model loading and device changes still take priority.
 
-The normal-priority worker uses the same model/configuration as dictation. Each
+The measurement uses the same model/configuration as dictation. Dedicated
+benchmark workers have low CPU and memory priority. The foreground dictation
+worker stays loaded; a GPU benchmark reuses it when GPU dictation is selected,
+avoiding a second GPU model allocation. An additional worker is deferred when
+available RAM would leave insufficient headroom. Each
 10, 30 and 60 second speech fixture is timed in rotating order. CPU uses one
 untimed 10-second warm-up and three repetitions per length in each block; GPU
 warms every shape and uses five repetitions. Two consistent blocks provide six
@@ -74,14 +78,20 @@ The local speech-speed.json includes all raw samples/block summaries, optional
 GPU clocks/temperature/power/utilization and block CPU utilization. These values
 are diagnostic only, never used to postpone the first measurement. No transcript
 is returned from benchmark requests or sent to history, notes, paste or an API.
-No microphone recording is needed. Probes are outside the timed work and are
-cancelled along with the benchmark when the user starts dictating.
+No microphone recording is needed. Probes are outside the timed work. Recording
+pauses the existing job rather than cancelling it: dedicated Windows benchmark
+processes are suspended, while a shared GPU yields after its current five-second audio slice
+and skips the remaining benchmark repetitions. Dictation then uses its warm
+worker. After all capture and queued transcription work finishes, measurement
+continues with the completed samples retained. An overlapped sample is retried
+so paused wall time cannot corrupt its speed. Failed recording cleanup also
+releases the pause.
 
 Cache identity includes method revision, app version, CPU/threads, model files,
 fixture revision and GPU/card/driver/runtime identity. Old single-pass results
 cannot count as verified with this method. Matching verified same-version
 results are reused; each new app version measures again. CPU/GPU jobs remain
-sequential, release their worker allocations and restore the selected engine.
+sequential, release temporary workers and retain the warm selected engine.
 Scheduled recognizer warm-up does not interrupt an active benchmark.
 
 Until measured, CPU displays **approximately 5–35×** and GPU **50–100×**. These

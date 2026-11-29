@@ -1,6 +1,6 @@
 "use strict";
 
-const METHOD = "repeated-worker-v3";
+const METHOD = "repeated-worker-v4";
 const DURATIONS = [10, 30, 60];
 const REPEATS = 5;
 const CPU_REPEATS = 3;

@@ -147,7 +147,7 @@ test("GPU installation schedules a distinct GPU result and retains the CPU resul
   await f.service.dispose();
 });
 
-test("user activity cancels the worker, never caches partial timing, and can retry", async () => {
+test("explicit cancellation stops the worker and never caches partial timing", async () => {
   let rejectRun, calls = 0, cancelled = 0;
   const f = fixture({ run: async () => { calls++; return new Promise((_, reject) => { rejectRun = reject; }); }, cancel: async () => { cancelled++; rejectRun(new Error("cancelled")); } });
   const first = f.service.tick();
@@ -157,6 +157,22 @@ test("user activity cancels the worker, never caches partial timing, and can ret
   assert.equal(cancelled, 1); assert.equal(f.service.status().cpu.state, "pending");
   assert.equal(fs.existsSync(path.join(f.userData,"speech-speed.json")), false);
   await f.service.dispose();
+});
+
+test("a completed clean result is retained when capture starts just before delivery",async()=>{
+ let finish;
+ const f=fixture({run:()=>new Promise(resolve=>finish=resolve)});
+ const pending=f.service.tick();f.busy(true);finish(result());await pending;
+ assert.equal(f.service.status().cpu.state,"measured");
+ await f.service.dispose();
+});
+
+test("resource pressure defers a device without consuming its measurement attempt",async()=>{
+ let allowed=false;
+ const f=fixture({canRun:()=>allowed});
+ await f.service.tick();assert.deepEqual(f.calls,[]);
+ allowed=true;await f.service.tick();assert.deepEqual(f.calls,["cpu"]);
+ await f.service.dispose();
 });
 
 test("a hardware change during measurement discards the obsolete result", async () => {

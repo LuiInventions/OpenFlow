@@ -65,24 +65,26 @@ let speechChain = Promise.resolve();
 let deviceOperation = false;
 let speedBenchmark = null;
 const speechSessions = new Map();
+let captureSequence = 0, activeCaptureId = 0;
+const captureHolds = new Set();
 const root = path.join(__dirname, "..");
 
 function speechModelStatus(userData = app.getPath("userData")) {
   const status = parakeet.getStatus(userData);
   return speedBenchmark ? { ...status, speeds: speedBenchmark.status() } : status;
 }
-function preemptSpeedCheck() {
-  if (speedBenchmark) speedBenchmark.interrupt().then(() => { if (!quitting) syncSttEngine(); }).catch(() => {});
+function syncBenchmarkActivity() {
+  return parakeet.setForegroundBusy(dictating || captureHolds.size > 0 || speechSessions.size > 0).catch(() => {});
 }
 function setupSpeedChecks() {
   if (process.env.OPENFLOW_SMOKE === "1") return;
   const userData = app.getPath("userData");
-  const busy = () => quitting || dictating || speechSessions.size > 0 || deviceOperation || parakeet.getStatus(userData).downloading || parakeet.getStatus(userData).switching || parakeet.getStatus(userData).state === "loading" || gpu.status(userData).installing;
+  const busy = () => quitting || dictating || captureHolds.size > 0 || speechSessions.size > 0 || deviceOperation || parakeet.getStatus(userData).downloading || parakeet.getStatus(userData).switching || parakeet.getStatus(userData).state === "loading" || gpu.status(userData).installing;
   speedBenchmark = createSpeechBenchmark({
     userData, version: require("../package.json").version,
     identity: target => parakeet.speedIdentity(target, userData),
     available: () => { const card = gpu.status(userData); return { cpu: parakeet.isModelInstalled(userData), gpu: card.available && card.installed }; },
-    isBusy: busy, run: target => parakeet.measureSpeed(target, userData), cancel: () => parakeet.cancelBenchmark(),
+    isBusy: busy, canRun: target => parakeet.canBenchmark(target), run: target => parakeet.measureSpeed(target, userData), cancel: () => parakeet.cancelBenchmark(),
     onChange: () => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("model-install-progress", speechModelStatus(userData)); },
     onIdle: () => { if (!busy()) syncSttEngine(); },
   });
@@ -208,7 +210,9 @@ function beginDictate(hwnd, source) {
   }
   rememberTarget(hwnd);
   dictating = true;
-  preemptSpeedCheck();
+  activeCaptureId = ++captureSequence;
+  captureHolds.add(activeCaptureId);
+  syncBenchmarkActivity();
   dictateSource = next;
   unmuteMic();
   if (overlayWindow && !overlayWindow.isDestroyed()) {
@@ -216,17 +220,18 @@ function beginDictate(hwnd, source) {
     overlayWindow.setOpacity(1);
     overlayWindow.setIgnoreMouseEvents(false);
   }
-  sendBar({ type: "start", source: next });
+  sendBar({ type: "start", source: next, captureId: activeCaptureId });
 }
 
 function endDictate() {
   if (!dictating) return;
   const source = dictateSource;
   dictating = false;
+  syncBenchmarkActivity();
   dictateSource = "";
   if (source === "symbol" || source === "voicenote") pointerNear = false;
   if (source === "voicenote") sendNoteVoice({ type: "stopped" });
-  sendBar({ type: "stop", source });
+  sendBar({ type: "stop", source, captureId: activeCaptureId });
 }
 
 function sendNoteVoice(message) {
@@ -283,7 +288,7 @@ function needsOnboarding() {
 function syncSttEngine() {
   if (!store || process.env.OPENFLOW_SMOKE === "1") return;
   const settings = store.getSettings();
-  if (deviceOperation || parakeet.getStatus(app.getPath("userData")).benchmarking) return;
+  if (deviceOperation) return;
   if (settings.sttEngine === "openai") {
     parakeet.stopBackground();
   } else if (parakeet.getStatus(app.getPath("userData")).installed) {
@@ -1162,7 +1167,7 @@ function openSpeechSession(payload) {
     voice: Boolean(payload && payload.voice),
     targetHwnd,
   });
-  preemptSpeedCheck();
+  syncBenchmarkActivity();
   return { token };
 }
 
@@ -1643,7 +1648,7 @@ const actions = {
     }
     refreshDesk();
     if (patch.dictationShortcut || patch.customShortcut) syncChordShortcut(chordSpec(store.getSettings()));
-    if (patch.sttEngine) { preemptSpeedCheck(); syncSttEngine(); }
+    if (patch.sttEngine) { syncBenchmarkActivity(); syncSttEngine(); }
     applyFloatingBubbleState();
     return { settings: publicSettings(), hotkeyRegistered: true };
   },
@@ -1708,6 +1713,7 @@ const actions = {
   "voicenote.done": (payload) => {
     if (dictating && dictateSource === "voicenote") {
       dictating = false;
+      syncBenchmarkActivity();
       dictateSource = "";
     }
     sendNoteVoice({ type: "done", error: payload && payload.error ? String(payload.error) : "" });
@@ -1857,27 +1863,42 @@ const actions = {
     });
     return true;
   },
+  "speech.capture.done": (payload) => {
+    const id = Number(payload?.captureId);
+    if (!captureHolds.delete(id)) return true;
+    if (id === activeCaptureId) { dictating = false; dictateSource = ""; }
+    syncBenchmarkActivity();
+    return true;
+  },
+  "speech.cancel": async (payload) => {
+    const session = speechSessions.get(payload?.token);
+    if (!session) return true;
+    try { await session.pending; }
+    finally { speechSessions.delete(payload.token); syncBenchmarkActivity(); }
+    return true;
+  },
   "speech.finish": (payload) => enqueueSpeech(async () => {
     const session = speechSessions.get(payload.token);
     if (!session) throw new Error("Recording session expired.");
-    speechSessions.delete(payload.token);
-    await session.pending;
-    if (session.failed) throw session.failed;
-    const raw = audio.joinTranscripts(session.texts);
-    if (!raw) return { empty: true, text: "" };
-    const prepared = flow.prepareTranscript(raw, library());
+    try {
+      await session.pending;
+      if (session.failed) throw session.failed;
+      const raw = audio.joinTranscripts(session.texts);
+      if (!raw) return { empty: true, text: "" };
+      const prepared = flow.prepareTranscript(raw, library());
 
-    if (typeof session !== "undefined" && session.voice && prepared.text) sendNoteVoice({ type: "final", text: prepared.text });
-    return commitTranscript(raw, prepared, {
-      appName: session.voice ? "Voice note" : payload.appName,
-      url: payload.url,
-      durationMs: payload.durationMs || 0,
-      language: session.language,
-      sttEngine: session.sttEngine,
-      targetHwnd: session.targetHwnd,
-      paste: !session.voice,
-      overlay: false,
-    });
+      if (typeof session !== "undefined" && session.voice && prepared.text) sendNoteVoice({ type: "final", text: prepared.text });
+      return await commitTranscript(raw, prepared, {
+        appName: session.voice ? "Voice note" : payload.appName,
+        url: payload.url,
+        durationMs: payload.durationMs || 0,
+        language: session.language,
+        sttEngine: session.sttEngine,
+        targetHwnd: session.targetHwnd,
+        paste: !session.voice,
+        overlay: false,
+      });
+    } finally { speechSessions.delete(payload.token); syncBenchmarkActivity(); }
   }),
   "file.export": async () => {
     const choice = await dialog.showSaveDialog(mainWindow, {

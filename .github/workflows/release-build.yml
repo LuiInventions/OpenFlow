@@ -21,6 +21,7 @@ jobs:
       - run: npm run verify:gpu
       - run: npm run verify:dictation-key
       - run: npm run verify:benchmark
+      - run: npm run verify:overlay-priority
       - run: npm run dist
       - run: npm run dist:local -- --prepackaged=release/win-unpacked
       - run: node scripts/verify-package.cjs release/win-unpacked

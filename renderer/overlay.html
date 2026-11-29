@@ -212,6 +212,7 @@
     let settleNear = false;
     let armed = false;
     let uiGen = 0;
+    let recordingCaptureId = 0;
     let micRepaired = false;
     let capture = null;
     let inputDeviceId = "";
@@ -847,8 +848,14 @@
       disconnectGraph();
     }
 
-    async function start() {
+    function completeCaptureHold(captureId, failed = false) {
+      if (!captureId || !window.openflow) return Promise.resolve();
+      return window.openflow.dispatch("speech.capture.done", { captureId, failed }).catch(() => {});
+    }
+
+    async function start(captureId = 0) {
       if (armed) return;
+      recordingCaptureId = captureId;
       const voice = voiceNext;
       voiceNext = false;
       voiceSession = voice;
@@ -866,6 +873,7 @@
           if (capture.context && capture.context.state === "suspended") await capture.context.resume().catch(() => {});
           const bucket = {
             gen,
+            captureId,
             frames: [],
             samples: 0,
             blobs: [],
@@ -884,6 +892,7 @@
           if (capture.worklet) capture.worklet.port.postMessage("start");
         });
       } catch (error) {
+        await completeCaptureHold(captureId, true);
         if (gen !== uiGen) return;
         armed = false;
         activeBucket = null;
@@ -905,6 +914,7 @@
     function stop() {
       if (!armed) return;
       const gen = uiGen;
+      const captureId = activeBucket?.captureId || recordingCaptureId;
       settleNear = fromSymbol;
       fromSymbol = false;
       armed = false;
@@ -917,8 +927,10 @@
       let voice = voiceSession;
       voiceSession = false;
       let voiceError = "";
+      let stoppedBucket = null;
       enqueueMic(async () => {
         const bucket = activeBucket;
+        stoppedBucket = bucket;
         activeBucket = null;
         closingBucket = bucket;
         if (!bucket) return null;
@@ -932,9 +944,11 @@
         }
         return transcribe(bucket);
       }).catch((error) => {
+        if (stoppedBucket?.token && window.openflow) window.openflow.dispatch("speech.cancel", { token: stoppedBucket.token }).catch(() => {});
         voiceError = (error && error.message) || "Transcription failed";
         failUi(gen);
-      }).finally(() => {
+      }).finally(async () => {
+        await completeCaptureHold(captureId, Boolean(voiceError));
         if (voice && window.openflow) window.openflow.dispatch("voicenote.done", { error: voiceError }).catch(() => {});
       });
     }
@@ -1041,7 +1055,7 @@
         if (message.type === "start") {
           fromSymbol = message.source === "symbol";
           voiceNext = message.source === "voicenote";
-          start();
+          start(message.captureId || 0);
         }
         if (message.type === "stop") {
           if (message.source === "symbol") fromSymbol = true;

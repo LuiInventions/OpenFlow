@@ -17,16 +17,18 @@ app.whenReady().then(async()=>{
    store=createStore(":memory:");store.updateSettings({onboardingDone:true,aiFeaturesOnboardingDone:true});
    cachedApiKey="";apiKeyStatus={ready:()=>false,status:()=>({state:"missing"})};textCompletion={usable:()=>false};
    module.exports={actions,store,setWindow:win=>mainWindow=win,setBusy:value=>dictating=value,
+    holdCapture:()=>{const id=++captureSequence;activeCaptureId=id;captureHolds.add(id);dictating=true;syncBenchmarkActivity();return id;},isDictating:()=>dictating,
     start:()=>{delete process.env.OPENFLOW_SMOKE;setupSpeedChecks();process.env.OPENFLOW_SMOKE="1";},
-    interrupt:()=>preemptSpeedCheck(),stop:()=>speedBenchmark.dispose(),
+    activity:()=>syncBenchmarkActivity(),stop:()=>speedBenchmark.dispose(),
     syncEngine:()=>{delete process.env.OPENFLOW_SMOKE;syncSttEngine();process.env.OPENFLOW_SMOKE="1";}};`,filename);
   api=loaded.exports;
   const parakeet=require("../src/parakeet"),gpu=require("../src/gpu");
-  let installed=false,device="cpu",pending,backgroundStarts=0;
+  let installed=false,device="cpu",pending,backgroundStarts=0,paused=false;
   const calls=[];
   gpu.status=()=>({available:true,installed,checked:true,device:{name:"Test GPU",build:"cuda11"}});
   gpu.detect=async()=>gpu.status();gpu.install=async()=>{installed=true;};
-  parakeet.getStatus=()=>({installed:true,state:"ready",device,benchmarking:Boolean(pending)});
+  parakeet.getStatus=()=>({installed:true,state:"ready",device,benchmarking:Boolean(pending),benchmarkPaused:paused});
+  parakeet.canBenchmark=()=>true;parakeet.setForegroundBusy=async value=>{paused=value;};
   parakeet.startBackground=async()=>{backgroundStarts++;};
   parakeet.isModelInstalled=()=>true;parakeet.speedIdentity=target=>`${target}-fixed-hardware`;
   parakeet.switchDevice=async target=>{device=target;};
@@ -60,17 +62,37 @@ app.whenReady().then(async()=>{
   // The actual startup timer fires without dictation or a manual measurement action.
   await until("state.desk.settings.parakeet.speeds?.cpu?.state==='measuring'");
   assert.deepEqual(calls,["cpu"]);
-  api.syncEngine();assert.equal(backgroundStarts,0,"scheduled engine warm-up must not cancel the immediate benchmark");
+  api.syncEngine();assert.equal(backgroundStarts,1,"foreground engine stays warm while measurement runs");
   assert.match(await js("document.querySelector('[data-processing-speeds]').textContent"),/Measuring/);
   await checkDots();
   await checkSpeedTypography();
   await js("new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))");
   fs.writeFileSync(path.join(evidence,"measuring-cpu.png"),(await win.webContents.capturePage()).toPNG());
-  api.setBusy(true);api.interrupt();
-  await until("state.desk.settings.parakeet.speeds?.cpu?.state==='pending'");
+  const cpuPending=pending;
+  api.setBusy(true);await api.activity();
+  assert.equal(paused,true);assert.equal(pending,cpuPending);assert.deepEqual(calls,["cpu"]);
   assert.equal(fs.existsSync(path.join(app.getPath("userData"),"speech-speed.json")),false);
-  api.setBusy(false);
-  await until("state.desk.settings.parakeet.speeds?.cpu?.state==='measuring'");
+  api.setBusy(false);await api.activity();assert.equal(paused,false);
+  assert.equal(pending,cpuPending,"capture resumes the same measurement");
+  const captureId=api.holdCapture();api.setBusy(false);await api.activity();
+  assert.equal(paused,true,"releasing the key cannot resume work before audio is packed");
+  let finishPart;
+  parakeet.transcribeWav=()=>new Promise(resolve=>{finishPart=resolve;});
+  const wav=require("../src/audio").encodeWav(new Float32Array(16000),16000);
+  const session=api.actions["speech.session"]({});
+  await api.actions["speech.part"]({token:session.token,audio:wav,mime:"audio/wav",filename:"capture.wav"});
+  const finishing=api.actions["speech.finish"]({token:session.token});
+  for(let n=0;n<100&&!finishPart;n++)await pause(5);
+  assert.ok(finishPart);assert.equal(paused,true,"queued transcription retains the foreground pause");
+  finishPart({text:"",language:""});await finishing;assert.equal(paused,true,"overlay finalization retains its own capture hold");
+  await api.actions["speech.capture.done"]({captureId});assert.equal(paused,false);
+  assert.equal(pending,cpuPending,"finishing a recording does not discard the benchmark");
+  const failed=api.actions["speech.session"]({});assert.equal(paused,true);
+  await api.actions["speech.cancel"]({token:failed.token});assert.equal(paused,false,"failed recording cleanup releases the pause");
+  const oldCapture=api.holdCapture(),newCapture=api.holdCapture();
+  await api.actions["speech.capture.done"]({captureId:oldCapture,failed:true});
+  assert.equal(api.isDictating(),true);assert.equal(paused,true,"old completion cannot release a newer capture");
+  await api.actions["speech.capture.done"]({captureId:newCapture});assert.equal(paused,false);assert.equal(api.isDictating(),false);
   const complete=()=>{
    const factor=pending.target==="gpu"?10:1;
    const finish=pending.resolve;pending=null;finish(measuredResult([factor,factor]));
@@ -99,6 +121,9 @@ app.whenReady().then(async()=>{
   await js("paintModelProgress(__verifiedModel);delete window.__verifiedModel");
   await api.actions["parakeet.device.switch"]({device:"gpu",confirmed:true,install:true});
   await js("load()");await until("state.desk.settings.parakeet.speeds?.gpu?.state==='measuring'");
+  const gpuPending=pending;api.setBusy(true);await api.activity();assert.equal(paused,true);
+  assert.equal(pending,gpuPending);api.setBusy(false);await api.activity();assert.equal(paused,false);
+  assert.deepEqual(calls,["cpu","gpu"],"neither benchmark restarts after dictation");
   await checkDots();
   await checkSpeedTypography();
   await win.webContents.debugger.sendCommand("Emulation.setEmulatedMedia",{features:[{name:"prefers-reduced-motion",value:"reduce"}]});
@@ -132,7 +157,7 @@ app.whenReady().then(async()=>{
    assert.equal(await js("getComputedStyle(document.querySelector('.gpu-model-tooltip')).visibility"),"hidden");
   }
   await api.stop();win.destroy();
-  console.log(JSON.stringify({verified:true,automaticStartup:true,interruptedForUser:true,cpuAndGpuMedian:true,installationTrigger:true,cache:true,noHistory:true,unsavedInputPreserved:true,animatedDotsCpuAndGpu:true,reducedMotion:true,calls}));
+  console.log(JSON.stringify({verified:true,automaticStartup:true,pausedForUser:true,preservedWorker:true,queuedSpeechDrain:true,cancelCleanup:true,cpuAndGpuMedian:true,installationTrigger:true,cache:true,noHistory:true,unsavedInputPreserved:true,animatedDotsCpuAndGpu:true,reducedMotion:true,calls}));
   app.exit(0);
  }catch(error){console.error(error);await api?.stop();if(win&&!win.isDestroyed())win.destroy();app.exit(1);}
 });

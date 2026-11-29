@@ -54,6 +54,68 @@ let switching = false;
 let activeTranscriptions = 0;
 let generation = 0;
 let benchmarkJob = null;
+let foregroundCapture = false, foregroundBusy = false, foregroundEpoch = 0;
+
+function updateBenchmarkActivity() {
+  const busy = foregroundCapture || activeTranscriptions > 0;
+  if (busy !== foregroundBusy) { foregroundBusy = busy; if (busy) foregroundEpoch++; }
+  const job = benchmarkJob;
+  if (!job) return Promise.resolve();
+  job.paused = busy;
+  if (job.host && (job.appliedHost !== job.host || job.appliedPause !== busy)) {
+    job.appliedHost = job.host; job.appliedPause = busy;
+    job.pauseTask = job.pauseTask.then(() => job.host.setBenchmarkPaused(busy));
+    job.pauseTask.catch(error => {
+      job.controller.abort(error);
+      if (!job.shared) job.host.stop().catch(() => {});
+    });
+  }
+  if (!busy) for (const wake of [...job.waiters]) wake();
+  return job.pauseTask;
+}
+
+function setForegroundBusy(value) {
+  foregroundCapture = Boolean(value);
+  return updateBenchmarkActivity();
+}
+
+async function waitBenchmarkIdle(job) {
+  for (;;) {
+    while (foregroundBusy) {
+      job.controller.signal.throwIfAborted();
+      await new Promise((resolve,reject) => {
+        const cleanup=()=>{job.waiters.delete(wake);job.controller.signal.removeEventListener("abort",abort);};
+        const wake=()=>{cleanup();resolve();},abort=()=>{cleanup();reject(job.controller.signal.reason);};
+        job.waiters.add(wake);job.controller.signal.addEventListener("abort",abort,{once:true});
+        if (job.controller.signal.aborted) abort();
+      });
+    }
+    const control=job.pauseTask;
+    await control;
+    job.controller.signal.throwIfAborted();
+    if (!foregroundBusy && control === job.pauseTask) return;
+  }
+}
+
+async function benchmarkSample(job, operation) {
+  for (;;) {
+    await waitBenchmarkIdle(job);
+    const epoch=foregroundEpoch,start=performance.now();
+    const result=await operation();
+    job.controller.signal.throwIfAborted();
+    // Preserve all completed samples. Only redo the active sample if a capture
+    // overlapped its native timing; paused wall time can never lower the score.
+    if (result?.interrupted || epoch !== foregroundEpoch || foregroundBusy) continue;
+    return {...result,roundTripMs:performance.now()-start};
+  }
+}
+
+function canBenchmark(target) {
+  const gib=1024**3;
+  const extra=target === "gpu" && device === "gpu" && recognizer ? .25 : target === "cpu" ? 1.5 : 3;
+  const foreground = recognizer ? 0 : device === "gpu" ? 3 : 1;
+  return os.freemem() > (extra + foreground) * gib;
+}
 
 function modelConfig(target, userDataPath) {
   const dir = target === "gpu" ? gpu.modelDir(userDataPath) : resolveModelDir(userDataPath);
@@ -89,24 +151,29 @@ async function cancelBenchmark() {
   const job = benchmarkJob;
   if (!job) return;
   job.controller.abort();
-  await job.host?.stop();
+  if (job.host && !job.shared) await job.host.stop();
+  else if (job.host) await job.host.setBenchmarkPaused(false);
   await job.promise?.catch(() => {});
 }
 
 function measureSpeed(target, userDataPath) {
   if (!["cpu", "gpu"].includes(target)) return Promise.reject(new Error("Invalid speech device"));
   if (benchmarkJob || switching || activeTranscriptions || installPromise || loadPromise) return Promise.reject(new Error("Speech engine is busy"));
-  const job = { controller: new AbortController(), host: null, promise: null, device: target };
+  const job = { controller: new AbortController(), host: null, promise: null, device: target, shared: false, paused: foregroundBusy, pauseTask: Promise.resolve(), waiters: new Set(), completed: 0 };
   benchmarkJob = job;
   job.promise = (async () => {
     try {
-      // Use one model allocation at a time, including on 4 GB graphics cards.
-      await stopBackground();
+      // Keep live dictation warm. GPU benchmarks reuse that allocation when GPU
+      // dictation is selected, including on cards that cannot fit two models.
+      const foreground=await startBackground(userDataPath);
+      await waitBenchmarkIdle(job);
       job.controller.signal.throwIfAborted();
       if (target === "cpu" ? !isModelInstalled(userDataPath) : !gpu.status(userDataPath).available || !gpu.status(userDataPath).installed) throw new Error("Model is not installed");
       const card = gpu.status(userDataPath).device;
-      job.host = createHost(modelConfig(target, userDataPath), target === "gpu" ? path.join(gpu.nativeDir(userDataPath, card.build), "sherpa-onnx.node") : undefined, card?.uuid || card?.index);
-      await job.host.ready();
+      job.shared = target === "gpu" && device === "gpu";
+      job.host = job.shared ? foreground : createHost(modelConfig(target, userDataPath), target === "gpu" ? path.join(gpu.nativeDir(userDataPath, card.build), "sherpa-onnx.node") : undefined, card?.uuid || card?.index, {benchmarkOnly:true});
+      await updateBenchmarkActivity();
+      if (!job.shared) await job.host.ready();
       const fixtures = require("./benchmark-audio/manifest.json");
       // Decode and verify once, outside all timed work. Use one short CPU
       // warm-up; CUDA additionally warms each input shape before its pilots.
@@ -119,13 +186,13 @@ function measureSpeed(target, userDataPath) {
       });
       for (const audio of target === "cpu" ? audios.slice(0, 1) : audios) {
         job.controller.signal.throwIfAborted();
-        await job.host.transcribe(audio.samples, audio.sampleRate);
+        await benchmarkSample(job,()=>job.host.warmup(audio.samples, audio.sampleRate));
       }
       for (const audio of audios) {
         audio.iterations = 1;
         if (target === "gpu") {
           job.controller.signal.throwIfAborted();
-          const pilot = await job.host.measure(audio.samples, audio.sampleRate);
+          const pilot = await benchmarkSample(job,()=>job.host.measure(audio.samples, audio.sampleRate));
           if (!Number.isFinite(pilot.elapsedMs) || pilot.elapsedMs <= 0) throw new Error("Invalid warm-up timing");
           // Fast GPU calls otherwise last only ~100 ms. Average native repeats
           // over ~2 seconds to reduce short scheduling/timing fluctuations.
@@ -142,11 +209,10 @@ function measureSpeed(target, userDataPath) {
           job.controller.signal.throwIfAborted();
           // Rotate lengths; no duration is always measured first or last.
           const audio = audios[(i + repeat + block) % audios.length];
-          const start = performance.now();
-          const { elapsedMs, cpuMs } = await job.host.measure(audio.samples, audio.sampleRate, audio.iterations);
-          const roundTripMs = performance.now() - start;
+          const { elapsedMs, cpuMs, roundTripMs } = await benchmarkSample(job,()=>job.host.measure(audio.samples, audio.sampleRate, audio.iterations));
           if (!Number.isFinite(elapsedMs) || elapsedMs <= 0) throw new Error("Invalid worker timing");
           samples.push({ durationSeconds: audio.durationSeconds, elapsedMs, cpuMs, iterations: audio.iterations, roundTripMs, speedX: audio.durationSeconds * 1000 / elapsedMs });
+          job.completed++;
         }
         const afterCpu = cpuTimes();
         const afterGpu = target === "gpu" ? await gpuTelemetry(card, job.controller.signal) : null;
@@ -156,7 +222,8 @@ function measureSpeed(target, userDataPath) {
         if (result.stable || blocks.length === MAX_BLOCKS) return result;
       }
     } finally {
-      await job.host?.stop();
+      if (job.host && !job.shared) await job.host.stop();
+      else if (job.host) await job.host.setBenchmarkPaused(false);
       if (benchmarkJob === job) benchmarkJob = null;
     }
   })();
@@ -364,7 +431,6 @@ function decodeWavPcm16(buffer) {
 }
 
 function startBackground(userDataPath) {
-  if (benchmarkJob) return cancelBenchmark().then(() => startBackground(userDataPath));
   if (process.env.OPENFLOW_SMOKE === "1") {
     engineState = "ready";
     return Promise.resolve(null);
@@ -409,6 +475,7 @@ function startBackground(userDataPath) {
 }
 
 async function stopBackground() {
+  if (benchmarkJob?.shared && recognizer === benchmarkJob.host) return;
   generation += 1;
   const previous = recognizer;
   recognizer = null;
@@ -422,6 +489,7 @@ async function transcribeWav(wavBuffer, userDataPath) {
   if (switching) throw new Error("The speech model is switching devices. Please wait a moment.");
   activeTranscriptions += 1;
   try {
+  await updateBenchmarkActivity().catch(() => {});
   const inst = await startBackground(userDataPath);
   if (!inst) return { text: "", language: "" };
   const { samples, sampleRate } = decodeWavPcm16(wavBuffer);
@@ -430,7 +498,7 @@ async function transcribeWav(wavBuffer, userDataPath) {
   const text = result && typeof result.text === "string" ? result.text.trim() : "";
   const language = result && typeof result.language === "string" ? result.language.replace(/^<\|?|\|?>$/g, "") : "";
   return { text, language };
-  } finally { activeTranscriptions -= 1; }
+  } finally { activeTranscriptions -= 1; updateBenchmarkActivity().catch(() => {}); }
 }
 
 function getStatus(userDataPath) {
@@ -446,6 +514,8 @@ function getStatus(userDataPath) {
     progress: downloadProgress,
     downloading: Boolean(installPromise),
     benchmarking: benchmarkJob?.device || Boolean(benchmarkJob),
+    benchmarkPaused: Boolean(benchmarkJob?.paused),
+    benchmarkSamples: benchmarkJob?.completed || 0,
   };
 }
 
@@ -469,4 +539,6 @@ module.exports = {
   measureSpeed,
   cancelBenchmark,
   speedIdentity,
+  setForegroundBusy,
+  canBenchmark,
 };

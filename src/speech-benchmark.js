@@ -4,7 +4,7 @@ const path = require("node:path");
 
 const { METHOD, median, validResult } = require("./benchmark-statistics");
 
-function createSpeechBenchmark({ userData, version, identity, available, isBusy, run, cancel, onChange = () => {}, onIdle = () => {}, delayMs = 0, retryMs = 1000 }) {
+function createSpeechBenchmark({ userData, version, identity, available, isBusy, canRun = () => true, run, cancel, onChange = () => {}, onIdle = () => {}, delayMs = 0, retryMs = 1000 }) {
   const cacheFile = path.join(userData, "speech-speed.json");
   let cache = {}, timer, running = null, closed = false, interrupted = false;
   const states = {};
@@ -53,8 +53,8 @@ function createSpeechBenchmark({ userData, version, identity, available, isBusy,
       const completed = cache[device]?.key === signature && validResult(cache[device].result);
       return !completed && (attempts[device] || 0) < 1;
     };
-    const next = ["cpu", "gpu"].find(needs);
-    if (!next) return;
+    const next = ["cpu", "gpu"].find(device=>needs(device)&&canRun(device));
+    if (!next) { if (["cpu","gpu"].some(needs)) schedule(retryMs); return; }
     const signature = key(next);
     interrupted = false;
     states[next] = "measuring";
@@ -64,7 +64,7 @@ function createSpeechBenchmark({ userData, version, identity, available, isBusy,
     task.promise = (async () => {
       try {
         const measured = await run(next);
-        if (closed || interrupted || isBusy() || !available()[next] || key(next) !== signature) return;
+        if (closed || interrupted || !available()[next] || key(next) !== signature) return;
         if (!validResult(measured)) throw new Error("Incomplete speed measurement");
         const previous = confirmed(next);
         const result = { ...measured, measuredAt: new Date().toISOString(), version };
@@ -84,7 +84,7 @@ function createSpeechBenchmark({ userData, version, identity, available, isBusy,
         if (states[next] === "measuring") states[next] = "pending";
         running = null;
         notify();
-        // Reload the user's selected engine after releasing the benchmark worker.
+        // Reconcile the user's selected engine after releasing a dedicated worker.
         if (!closed) { try { Promise.resolve(onIdle()).catch(() => {}); } catch {} }
         const pending = ["cpu", "gpu"].some(needs);
         if (!closed && pending) schedule(retryMs);
