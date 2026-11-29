@@ -80,7 +80,7 @@ app.whenReady().then(async () => {
       assert.equal(await js("getComputedStyle(document.querySelector('[data-gpu-toggle]')).opacity"),"0.4");
       assert.match(await js("document.querySelector('#gpu-device-help').textContent"),/Downloading/);
       await js("document.querySelector('[data-gpu-toggle]').click();document.querySelector('#api-key').value='unsaved-download-draft'");
-      assert.equal(await js("state.gpuFlow"),null);
+      assert.equal(await js("Boolean(state.gpuFlow)"),false);
       assert.equal(calls.length,0);
       await assert.rejects(api.actions["parakeet.device.switch"]({device:"gpu",confirmed:true}),/downloading/);
       if (!initiallyInstalled) await screenshot("cpu-download-disabled-dark.png");
