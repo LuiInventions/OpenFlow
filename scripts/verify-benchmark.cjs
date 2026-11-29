@@ -34,6 +34,8 @@ app.whenReady().then(async()=>{
   parakeet.cancelBenchmark=async()=>{pending?.reject(new Error("Interrupted by user"));pending=null;};
   win=new BrowserWindow({show:false,width:820,height:900,webPreferences:{preload:path.join(root,"electron/preload.cjs"),contextIsolation:true,backgroundThrottling:false}});
   api.setWindow(win);await win.loadFile(path.join(root,"renderer/index.html"));
+  win.webContents.debugger.attach("1.3");
+  await win.webContents.debugger.sendCommand("Emulation.setEmulatedMedia",{features:[{name:"prefers-reduced-motion",value:"no-preference"}]});
   const js=code=>win.webContents.executeJavaScript(code);
   const until=async(code,seconds=25)=>{for(let n=0;n<seconds*50;n++){if(await js(code))return;await pause(20);}throw new Error(`Timed out: ${code}`);};
   const checkDots=async()=>{
@@ -76,6 +78,7 @@ app.whenReady().then(async()=>{
   win.setContentSize(720,900);
   assert.equal(await js("document.querySelectorAll('[data-processing-speeds] .speed-measuring-dots').length"),2,"Show current measurement even when an older speed exists");
   assert.equal(await js("(()=>{const row=document.querySelector('[data-processing-speeds]');return row.scrollWidth<=row.clientWidth+1;})()"),true);
+  assert.equal(await js("(()=>{const card=document.querySelector('.models-settings-card'),r=card.getBoundingClientRect();return card.scrollWidth<=card.clientWidth+1&&[...card.querySelectorAll('.mode-toggle-card,.engine-option')].every(el=>el.getBoundingClientRect().right<=r.right);})()"),true,"Measuring labels must not widen the settings card");
   await js("new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))");
   fs.writeFileSync(path.join(evidence,"measuring-both-720.png"),(await win.webContents.capturePage()).toPNG());
   await js("paintModelProgress(__measuringModel);delete window.__measuringModel");win.setContentSize(820,900);
@@ -90,7 +93,6 @@ app.whenReady().then(async()=>{
   await api.actions["parakeet.device.switch"]({device:"gpu",confirmed:true,install:true});
   await js("load()");await until("state.desk.settings.parakeet.speeds?.gpu?.state==='measuring'");
   await checkDots();
-  win.webContents.debugger.attach("1.3");
   await win.webContents.debugger.sendCommand("Emulation.setEmulatedMedia",{features:[{name:"prefers-reduced-motion",value:"reduce"}]});
   assert.equal(await js("getComputedStyle(document.querySelector('[data-processing-speeds] .speed-measuring-dots > span')).animationName"),"none");
   await win.webContents.debugger.sendCommand("Emulation.setEmulatedMedia",{features:[]});win.webContents.debugger.detach();
