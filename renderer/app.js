@@ -932,8 +932,9 @@ async function retryApiKey() {
 function gpuSwitchState(settings) {
   const gpu = settings.gpu || {};
   const busy = gpu.installing || settings.parakeet?.switching || settings.parakeet?.downloading;
-  const help = settings.parakeet?.downloading ? "Downloading the Parakeet CPU model…" : busy ? "Preparing the Parakeet model…" : "Run the Parakeet model on your CPU or GPU.";
-  return { disabled: Boolean(busy || (!gpu.available && settings.parakeetDevice !== "gpu")), help };
+  const needsCpuModel = settings.parakeetDevice !== "gpu" && !settings.parakeet?.installed;
+  const help = settings.parakeet?.downloading ? "Downloading the Parakeet CPU model…" : busy ? "Preparing the Parakeet model…" : needsCpuModel ? "Download the Parakeet CPU model to switch devices." : "Run the Parakeet model on your CPU or GPU.";
+  return { disabled: Boolean(busy || needsCpuModel || (!gpu.available && settings.parakeetDevice !== "gpu")), help };
 }
 
 function gpuSwitchHtml(settings) {

@@ -83,7 +83,14 @@ app.whenReady().then(async () => {
       assert.equal(await js("Boolean(state.gpuFlow)"),false);
       assert.equal(calls.length,0);
       await assert.rejects(api.actions["parakeet.device.switch"]({device:"gpu",confirmed:true}),/downloading/);
-      if (!initiallyInstalled) await screenshot("cpu-download-disabled-dark.png");
+      if (!initiallyInstalled) {
+        await screenshot("cpu-download-disabled-dark.png");
+        cpuDownloading = false;
+        win.webContents.send("model-install-progress",{...parakeet.getStatus(),progress:{error:"Synthetic interrupted CPU download"}});
+        await until("!state.desk.settings.parakeet.downloading");
+        await pause(100);
+        assert.equal(await js("document.querySelector('[data-gpu-toggle]').disabled"),true,"An incomplete download must not unlock the device switch");
+      }
       cpuInstalled = true; cpuDownloading = false;
       win.webContents.send("model-install-progress",parakeet.getStatus());
       await until("!document.querySelector('[data-gpu-toggle]').disabled");
