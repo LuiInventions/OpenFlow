@@ -213,3 +213,62 @@ test("refreshes the GPU result from an earlier build of the same release", async
     await release.dispose();
   }
 });
+
+test("upgrading to 1.5.61 automatically measures CPU before GPU with both old results cached", async () => {
+  const f = fixture({ version: "1.5.60" });
+  f.devices({ cpu: true, gpu: true });
+  await f.service.tick();
+  await f.service.tick();
+  await f.service.dispose();
+
+  const calls = [];
+  let finishCpu, startedCpu, startedGpu;
+  const cpuGate = new Promise(resolve => { finishCpu = resolve; });
+  const cpuStarted = new Promise(resolve => { startedCpu = resolve; });
+  const gpuStarted = new Promise(resolve => { startedGpu = resolve; });
+  const release = createSpeechBenchmark({ ...f.options, version: "1.5.61", run: async device => {
+    calls.push(device);
+    if (device === "cpu") {
+      startedCpu();
+      await cpuGate;
+    } else startedGpu();
+    return result();
+  }});
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error("Automatic ordered measurement did not start")), 3000);
+  });
+  try {
+    assert.equal(release.status().cpu.previousSpeedX, 10);
+    assert.equal(release.status().gpu.previousSpeedX, 10);
+    release.schedule();
+    await Promise.race([cpuStarted, timeout]);
+    await release.tick();
+    assert.deepEqual(calls, ["cpu"]);
+    assert.equal(release.status().cpu.state, "measuring");
+    assert.equal(release.status().gpu.state, "pending");
+    finishCpu();
+    await Promise.race([gpuStarted, timeout]);
+    assert.equal(release.status().cpu.version, "1.5.61");
+    assert.deepEqual(calls, ["cpu", "gpu"]);
+  } finally {
+    finishCpu();
+    clearTimeout(timer);
+    await release.dispose();
+  }
+});
+
+test("an installed GPU waits for the CPU model before its first measurement", async () => {
+  const f = fixture();
+  try {
+    f.devices({ cpu: false, gpu: true });
+    await f.service.tick();
+    assert.deepEqual(f.calls, []);
+    f.devices({ cpu: true, gpu: true });
+    await f.service.tick();
+    await f.service.tick();
+    assert.deepEqual(f.calls, ["cpu", "gpu"]);
+  } finally {
+    await f.service.dispose();
+  }
+});

@@ -727,7 +727,11 @@ function speedValueHtml(speed) {
 function parakeetMetricsHtml(model) {
   const device = model.device === "gpu" ? "gpu" : "cpu";
   const speed = parakeetSpeed(model, device);
-  return engineMetricsHtml([...referenceAccuracyRows("parakeet"), [`Speed (${device.toUpperCase()})`, speedValueHtml(speed), speed.bar, speed.hint]]);
+  const detectedName = model.deviceName?.trim();
+  const name = device === "gpu"
+    ? detectedName?.match(/\b(?:GTX|RTX)\s+\d+\b/i)?.[0].toUpperCase() || detectedName?.replace(/^(?:NVIDIA\s+)?GeForce\s+|^NVIDIA\s+/i, "")
+    : detectedName?.replace(/\((?:R|TM)\)/gi, "").replace(/\s+CPU\s+@\s+.+$/i, "");
+  return engineMetricsHtml([...referenceAccuracyRows("parakeet"), [`Speed (${device.toUpperCase()})`, speedValueHtml(speed), speed.bar, speed.hint, name]]);
 }
 
 // All speed bars share a 100× real-time scale, including the API reference.
@@ -736,7 +740,11 @@ function speedBarPercent(speed) {
 }
 
 function engineMetricsHtml(rows) {
-  return `<div class="engine-metrics">${rows.map(([label, value, width, hint]) => `<div class="engine-metric-row"><div class="engine-metric-labels"><span>${label}</span><strong${hint ? ` title="${esc(hint)}"` : ""}>${value}</strong></div>${width === null ? "" : `<div class="engine-bar-track" aria-hidden="true"><div class="engine-bar-fill${Array.isArray(width) ? " is-range" : ""}" style="width: ${Array.isArray(width) ? width[1] - width[0] : width}%;${Array.isArray(width) ? ` margin-left: ${width[0]}%;` : ""}"></div></div>`}</div>`).join("")}</div>`;
+  return `<div class="engine-metrics">${rows.map(([label, value, width, hint, hardware]) => {
+    const metricLabel = hardware ? `<span class="engine-speed-label"><span>Speed (</span><b class="engine-speed-hardware" title="${esc(hardware)}">${esc(hardware)}</b><span>)</span></span>` : `<span>${label}</span>`;
+    const labels = `<div class="engine-metric-labels${hardware ? " engine-speed-labels" : ""}">${metricLabel}<strong${hint ? ` title="${esc(hint)}"` : ""}>${value}</strong></div>`;
+    return `<div class="engine-metric-row">${labels}${width === null ? "" : `<div class="engine-bar-track" aria-hidden="true"><div class="engine-bar-fill${Array.isArray(width) ? " is-range" : ""}" style="width: ${Array.isArray(width) ? width[1] - width[0] : width}%;${Array.isArray(width) ? ` margin-left: ${width[0]}%;` : ""}"></div></div>`}</div>`;
+  }).join("")}</div>`;
 }
 
 function processingSpeedsHtml(settings) {

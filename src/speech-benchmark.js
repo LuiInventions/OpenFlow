@@ -46,7 +46,9 @@ function createSpeechBenchmark({ userData, version, identity, available, isBusy,
     timer.unref?.();
   }
   async function tick() {
-    if (closed || running) return;
+    // If only the GPU files are present, wait for the CPU model so the first
+    // measurement on this version still runs in CPU, GPU order.
+    if (closed || running || !available().cpu) return;
     if (isBusy()) { schedule(retryMs); return; }
     const needs = device => {
       if (!available()[device]) return false;
@@ -90,7 +92,7 @@ function createSpeechBenchmark({ userData, version, identity, available, isBusy,
         if (states[next] === "measuring") states[next] = "pending";
         running = null;
         notify();
-        if (!closed && ["cpu", "gpu"].some(needs)) schedule(0);
+        if (!closed && available().cpu && ["cpu", "gpu"].some(needs)) schedule(0);
         else if (!closed) { try { Promise.resolve(onIdle()).catch(() => {}); } catch {} }
       }
     })();

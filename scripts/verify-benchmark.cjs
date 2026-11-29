@@ -26,7 +26,7 @@ app.whenReady().then(async()=>{
   const calls=[];
   gpu.status=()=>({available:true,installed,checked:true,device:{name:"Test GPU",build:"cuda11"}});
   gpu.detect=async()=>gpu.status();gpu.install=async()=>{installed=true;};
-  parakeet.getStatus=()=>({installed:true,state:"ready",device,benchmarking:Boolean(pending)});
+  parakeet.getStatus=()=>({installed:true,state:"ready",device,deviceName:device==="cpu"?"Intel(R) Core(TM) i7-7700K CPU @ 4.20GHz":"NVIDIA GeForce GTX 1080",benchmarking:Boolean(pending)});
   parakeet.startBackground=async()=>{backgroundStarts++;};
   parakeet.isModelInstalled=()=>true;parakeet.speedIdentity=target=>`${target}-fixed-hardware`;
   parakeet.switchDevice=async target=>{device=target;};
@@ -54,6 +54,7 @@ app.whenReady().then(async()=>{
   assert.match(await js("document.querySelector('[data-stt-select=openai] .engine-info-view').textContent"),/96%.*WER.*3,6%/);
   assert.deepEqual(await js("(()=>{const bar=document.querySelector('[data-stt-select=parakeet] .engine-metric-row:last-child .engine-bar-fill');return {range:bar.classList.contains('is-range'),width:bar.style.width,start:bar.style.marginLeft};})()"),{range:true,width:"30%",start:"5%"});
   await js("document.querySelector('#api-key').value='unsaved-benchmark-input';true");
+  assert.equal(await js("document.querySelector('.engine-speed-labels > span').textContent"),"Speed (Intel Core i7-7700K)");
   api.start();
   // The actual startup timer fires without dictation or a manual measurement action.
   await until("state.desk.settings.parakeet.speeds?.cpu?.state==='measuring'");
@@ -93,6 +94,7 @@ app.whenReady().then(async()=>{
   assert.match(await js("document.querySelector('[data-processing-speeds]').textContent"),/CPU.*10,0×.*GPU.*Measuring/);
   assert.match(await js("document.querySelector('[data-stt-select=parakeet] .engine-info-view').textContent"),/10,0×/);
   assert.equal(await js("document.querySelector('[data-stt-select=parakeet] .engine-metric-row:last-child .engine-bar-fill').style.width"),"10%");
+  assert.equal(await js("document.querySelector('.engine-speed-labels').textContent"),"Speed (Intel Core i7-7700K)10,0\u00d7");
   assert.equal(await js("document.querySelector('#api-key').value"),"unsaved-benchmark-input");
   await js("window.__measuringModel=state.desk.settings.parakeet;paintModelProgress({...__measuringModel,speeds:{cpu:{state:'measuring',previousSpeedX:10},gpu:{state:'measuring',previousSpeedX:100}}})");
   const speedStyles = await js("(()=>{const style=el=>{const s=getComputedStyle(el);return [s.fontWeight,s.color];};return [...document.querySelectorAll('.processing-speed strong')].map(value=>[style(value),...Array.from(value.querySelectorAll('.speed-measuring, .speed-measuring-dots > span'),style)]);})()");
@@ -140,6 +142,9 @@ app.whenReady().then(async()=>{
    await js(`document.documentElement.dataset.theme='${theme}';render();document.querySelector('main').scrollTop=0;new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))`);
    const boxes=await js("[...document.querySelectorAll('.engine-info-view')].map(el=>({overflow:el.scrollHeight>el.clientHeight+1,width:el.getBoundingClientRect().width}))");
    assert.ok(boxes.every(box=>!box.overflow));
+   const hardware=await js("(()=>{const name=document.querySelector('.engine-speed-hardware'),line=name.closest('.engine-speed-labels'),label=name.parentElement,value=line.querySelector('strong');return {label:label.textContent,value:value.textContent,weight:getComputedStyle(name).fontWeight,size:parseFloat(getComputedStyle(name).fontSize),valueOnRight:value.getBoundingClientRect().left>=label.getBoundingClientRect().right,singleLine:getComputedStyle(label).whiteSpace==='nowrap',clipped:label.scrollWidth>label.clientWidth+1};})()");
+   assert.deepEqual(hardware,{label:"Speed (GTX 1080)",value:"100,0\u00d7",weight:"700",size:9.5,valueOnRight:true,singleLine:true,clipped:false});
+   assert.deepEqual(await js("(()=>{const current=state.desk.settings.parakeet;const card=document.querySelector('[data-stt-select=parakeet]');const metrics=card.querySelector('.engine-metrics'),saved=metrics.innerHTML;metrics.outerHTML=parakeetMetricsHtml({...current,device:'cpu',deviceName:'Example Vendor Ultra Extremely Long Desktop Processor Model Name 9000'});const row=card.querySelector('.engine-speed-labels'),label=row.querySelector('.engine-speed-label'),name=row.querySelector('.engine-speed-hardware'),value=row.querySelector('strong');const result={oneLine:row.getBoundingClientRect().height<=15,truncated:name.scrollWidth>name.clientWidth,valueOnRight:value.getBoundingClientRect().left>=label.getBoundingClientRect().right,completeName:name.title===name.textContent};card.querySelector('.engine-metrics').innerHTML=saved;return result;})()"),{oneLine:true,truncated:true,valueOnRight:true,completeName:true});
    const align=await js("(()=>{const box=document.querySelector('.gpu-switch-row').getBoundingClientRect(),slider=document.querySelector('.gpu-switch-row .mode-slider-wrap').getBoundingClientRect();return Math.abs((box.top+box.bottom-slider.top-slider.bottom)/2);})()");
    assert.ok(align<1,"Switch is centered against the full Parakeet box");
    const weights=await js("[...document.querySelectorAll('.processing-speed strong')].map(el=>getComputedStyle(el).fontWeight)");

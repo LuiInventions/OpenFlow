@@ -539,11 +539,13 @@ async function transcribeWav(wavBuffer, userDataPath) {
 
 function getStatus(userDataPath) {
   const dir = activeModelDir || resolveModelDir(userDataPath);
+  const card = device === "gpu" ? gpu.status(userDataPath) : null;
   return {
     model: MODEL_ID,
     totalBytes: device === "gpu" ? gpu.MODEL_FILES.reduce((sum, file) => sum + file.expectedBytes, 0) : TOTAL_EXPECTED_BYTES,
-    installed: device === "gpu" ? gpu.status(userDataPath).installed : dirHasModel(dir),
+    installed: card ? card.installed : dirHasModel(dir),
     device,
+    deviceName: card ? card.device?.name : cpuInfo[0]?.model,
     switching,
     state: engineState,
     error: lastError,
