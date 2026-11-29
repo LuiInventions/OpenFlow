@@ -1003,6 +1003,7 @@ h1 {
   cursor: default;
   pointer-events: none;
 }
+.engine-option[aria-disabled="true"] .engine-info-btn { pointer-events: auto; cursor: pointer; }
 
 .engine-option[aria-checked="true"] {
   background: var(--surface);

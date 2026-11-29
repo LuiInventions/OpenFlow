@@ -8,6 +8,12 @@ the nested Measuring label and animated dots. The device switch spans both grid
 rows and aligns to the vertical center of the entire box. Speed labels retain
 their separate full-width row.
 
+GPT-Transcribe's info buttons remain interactive without a saved/verified key.
+The card and its specifications stay greyed out, and model selection retains
+its verified-key requirement. The production renderer/IPC check physically clicks
+the info button in settings and onboarding, checks the displayed reference
+specifications and disabled selection, and closes the details again.
+
 An isolated Electron layout inspection covers Light/Dark, 820/720 pixel widths,
 CPU/GPU selection, and measuring/measured states (16 combinations). Both values
 have computed font weight 600, the switch center matches the box center exactly,

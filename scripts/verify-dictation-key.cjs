@@ -43,14 +43,34 @@ app.whenReady().then(async()=>{
     const cardDisabled = "document.querySelector('[data-stt-select=openai]').getAttribute('aria-disabled')==='true'";
     assert.equal(await js(cardDisabled),true);
     assert.equal(await js("document.querySelector('[data-stt-select=openai]').tabIndex"),-1);
-    assert.equal(await js("document.querySelector('[data-stt-select=openai]').inert"),true);
+    assert.equal(await js("document.querySelector('[data-stt-select=openai]').inert"),false);
     assert.equal(await js("getComputedStyle(document.querySelector('[data-stt-select=openai]')).opacity"),"0.4");
     await js("document.querySelector('[data-stt-select=openai]').click();document.querySelector('[data-stt-select=openai]').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}))");
     assert.equal(await js("state.confirmSttEngine"),null);
+    const inspectWithoutKey=async scope=>{
+      const position=await js(`(()=>{const button=[...document.querySelectorAll('${scope} [data-stt-info=openai]')].find(el=>el.getBoundingClientRect().width>0);button.scrollIntoView({block:'center'});const r=button.getBoundingClientRect();return {x:Math.round(r.x+r.width/2),y:Math.round(r.y+r.height/2),pointer:getComputedStyle(button).pointerEvents,enabled:button.getAttribute('aria-disabled')};})()`);
+      assert.equal(position.pointer,"auto");assert.equal(position.enabled,"false");
+      win.webContents.sendInputEvent({type:"mouseMove",x:position.x,y:position.y});
+      win.webContents.sendInputEvent({type:"mouseDown",button:"left",clickCount:1,x:position.x,y:position.y});
+      win.webContents.sendInputEvent({type:"mouseUp",button:"left",clickCount:1,x:position.x,y:position.y});
+      await until("state.sttInfoOpenai===true");
+      assert.equal(await js(`getComputedStyle(document.querySelector('${scope} [data-stt-select=openai] .engine-info-view')).display!=='none'`),true);
+      assert.equal(await js(`document.querySelector('${scope} [data-stt-select=openai]').getAttribute('aria-disabled')`),"true");
+      assert.equal(await js(`getComputedStyle(document.querySelector('${scope} [data-stt-select=openai]')).opacity`),"0.4");
+      assert.match(await js(`document.querySelector('${scope} [data-stt-select=openai] .engine-info-view').textContent`),/96%.*WER.*3,6%.*26,0×/);
+      await js("new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))");
+      fs.writeFileSync(path.join(evidence,`gpt-info-no-key-${scope==="#view"?"settings":"onboarding"}.png`),(await win.webContents.capturePage()).toPNG());
+      assert.equal(api.store.getSettings().sttEngine,"parakeet");assert.equal(await js("state.confirmSttEngine"),null);
+      await js(`document.querySelector('${scope} .engine-info-view [data-stt-info=openai]').click()`);
+      await until("state.sttInfoOpenai===false");
+      win.webContents.sendInputEvent({type:"mouseMove",x:5,y:5});
+    };
+    await inspectWithoutKey("#view");
     await assert.rejects(api.actions["settings.save"]({sttEngine:"openai"}),/valid API key/);
     assert.equal(api.store.getSettings().sttEngine,"parakeet");
     await js("state.onboardingStep='ai-features';paintOnboarding();document.querySelector('#onboarding [data-stt-select=openai]').click()");
     assert.equal(api.store.getSettings().sttEngine,"parakeet","Onboarding cannot select GPT without a saved key");
+    await inspectWithoutKey("#onboarding");
     await js("state.onboardingStep=null;render()");
     assert.equal(await js("document.querySelector('#save-key').disabled"),true);
     await js("document.querySelector('#api-key').value='sk-openflow-synthetic-a';document.querySelector('#api-key').dispatchEvent(new Event('input'));document.querySelector('#api-key').dispatchEvent(new Event('change'))");
@@ -136,7 +156,7 @@ app.whenReady().then(async()=>{
     assert.equal(await js("document.querySelector('#onboarding [data-stt-select=openai]').getAttribute('aria-disabled')==='false' && !document.querySelector('#onboarding [data-note-improve-enabled]').disabled && !document.querySelector('#onboarding [data-dictation-cleanup-enabled]').disabled"),true);
     api.rejectKey("sk-onboard-valid");await js("load()");
     assert.equal(api.readKey(),"");assert.equal(fs.existsSync(api.keyPath()),false,"A later rejection removes the saved key");
-    console.log(JSON.stringify({verified:true,parakeetDevices:["cpu","gpu"],cleanupModes:["compact","polished"],improvementRequests:improvements,savedState:true,duplicateSaveBlocked:true,removeClearsStoredKey:true,keyPersistenceFailureRecovery:true,replacementWithEnter:true,rejectedDrafts:[401,403,404,429,503],rejectedLegacyKeyRemoved:true,onboardingValidation:true,revokedKeyRemoved:true,layouts:4,noNetwork:true}));
+    console.log(JSON.stringify({verified:true,parakeetDevices:["cpu","gpu"],cleanupModes:["compact","polished"],improvementRequests:improvements,savedState:true,duplicateSaveBlocked:true,removeClearsStoredKey:true,keyPersistenceFailureRecovery:true,replacementWithEnter:true,rejectedDrafts:[401,403,404,429,503],rejectedLegacyKeyRemoved:true,onboardingValidation:true,revokedKeyRemoved:true,gptInfoWithoutKey:true,layouts:4,noNetwork:true}));
     win.destroy();app.exit(0);
   }catch(error){console.error(error);if(win&&!win.isDestroyed())win.destroy();app.exit(1);}
 });
