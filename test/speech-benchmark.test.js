@@ -185,3 +185,31 @@ test("valid JSON with an invalid cache shape and detached UI observers cannot br
   await service.tick();assert.equal(service.status().cpu.state,"measured");
   await service.dispose();
 });
+
+test("refreshes the GPU result from an earlier build of the same release", async () => {
+  const f = fixture();
+  f.devices({ cpu: true, gpu: true });
+  await f.service.tick();
+  await f.service.tick();
+  await f.service.dispose();
+
+  const file = path.join(f.userData, "speech-speed.json");
+  const saved = JSON.parse(fs.readFileSync(file, "utf8"));
+  const { gpuRevision, ...previousKey } = JSON.parse(saved.gpu.key);
+  assert.equal(gpuRevision, 1);
+  saved.gpu.key = JSON.stringify(previousKey);
+  fs.writeFileSync(file, JSON.stringify(saved));
+
+  const release = createSpeechBenchmark(f.options);
+  try {
+    assert.equal(release.status().cpu.state, "measured");
+    assert.equal(release.status().gpu.state, "pending");
+    assert.equal(release.status().gpu.previousSpeedX, 10);
+    await release.tick();
+    await release.tick();
+    assert.deepEqual(f.calls, ["cpu", "gpu", "gpu"]);
+    assert.equal(release.status().gpu.state, "measured");
+  } finally {
+    await release.dispose();
+  }
+});

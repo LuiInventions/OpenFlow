@@ -85,78 +85,178 @@ function speedIdentity(target, userDataPath) {
   };
 }
 
+function stopBenchmarkHost(job) {
+  const host = job.host;
+  job.host = null;
+  job.warmed = false;
+  if (host && host !== recognizer) job.stopping = host.stop();
+  return job.stopping;
+}
+
+function yieldBenchmarkWorker(job) {
+  // Keep the selected CUDA model resident for dictation. The worker yields
+  // after its current inference and discards the interrupted batch.
+  if (job.host && job.host === recognizer) return job.host.pauseMeasurement();
+  return stopBenchmarkHost(job);
+}
+
+function pauseBenchmark() {
+  const job = benchmarkJob;
+  if (!job || job.cancelled) return;
+  if (!job.pause) {
+    let resume;
+    const gate = new Promise(resolve => { resume = resolve; });
+    job.pauses++;
+    job.controller.abort();
+    const stopped = Promise.allSettled([yieldBenchmarkWorker(job), job.active]);
+    job.pause = { gate, resume, stopped };
+  }
+  job.pause.resumeRequested = false;
+  return job.pause.stopped;
+}
+
+function resumeBenchmark() {
+  const job = benchmarkJob;
+  if (!job?.pause || job.cancelled) return;
+  const pause = job.pause;
+  pause.resumeRequested = true;
+  pause.stopped.then(async () => {
+    // A short or silent recording can finish while its model is still loading.
+    // Keep that CPU/GPU initialization outside the timed work.
+    await loadPromise?.catch(() => {});
+    if (job.pause !== pause || !pause.resumeRequested || job.cancelled) return;
+    job.warmed = false;
+    job.pause = null;
+    job.controller = new AbortController();
+    pause.resume();
+  });
+}
+
 async function cancelBenchmark() {
   const job = benchmarkJob;
   if (!job) return;
+  job.cancelled = true;
   job.controller.abort();
-  await job.host?.stop();
-  await job.promise?.catch(() => {});
+  job.pause?.resume();
+  await Promise.allSettled([yieldBenchmarkWorker(job), job.pause?.stopped, job.promise]);
+}
+
+async function benchmarkStep(job, operation) {
+  for (;;) {
+    if (job.cancelled) job.controller.signal.throwIfAborted();
+    if (job.pause) { await job.pause.gate; continue; }
+    const signal = job.controller.signal;
+    job.active = operation(signal);
+    try {
+      const value = await job.active;
+      signal.throwIfAborted();
+      return value;
+    } catch (error) {
+      if (!signal.aborted || job.cancelled) throw error;
+    } finally {
+      job.active = null;
+    }
+  }
 }
 
 function measureSpeed(target, userDataPath) {
   if (!["cpu", "gpu"].includes(target)) return Promise.reject(new Error("Invalid speech device"));
   if (benchmarkJob || switching || activeTranscriptions || installPromise || loadPromise) return Promise.reject(new Error("Speech engine is busy"));
-  const job = { controller: new AbortController(), host: null, promise: null, device: target };
+  const job = { controller: new AbortController(), host: null, promise: null, device: target, pauses: 0 };
   benchmarkJob = job;
   job.promise = (async () => {
     try {
-      // Use one model allocation at a time, including on 4 GB graphics cards.
-      await stopBackground();
-      job.controller.signal.throwIfAborted();
       if (target === "cpu" ? !isModelInstalled(userDataPath) : !gpu.status(userDataPath).available || !gpu.status(userDataPath).installed) throw new Error("Model is not installed");
       const card = gpu.status(userDataPath).device;
-      job.host = createHost(modelConfig(target, userDataPath), target === "gpu" ? path.join(gpu.nativeDir(userDataPath, card.build), "sherpa-onnx.node") : undefined, card?.uuid || card?.index);
-      await job.host.ready();
       const fixtures = require("./benchmark-audio/manifest.json");
-      // Decode and verify once, outside all timed work. Use one short CPU
-      // warm-up; CUDA additionally warms each input shape before its pilots.
+      // Keep the verified input and all completed samples across pauses.
       const audios = fixtures.files.map(fixture => {
         const bytes = fs.readFileSync(path.join(__dirname, "benchmark-audio", fixture.name));
         if (createHash("sha256").update(bytes).digest("hex") !== fixture.sha256) throw new Error("Invalid speed-check audio");
         const audio = decodeWavPcm16(bytes);
         if (audio.sampleRate !== 16000 || audio.samples.length !== fixture.durationSeconds * 16000) throw new Error("Invalid speed-check duration");
-        return { ...audio, durationSeconds: fixture.durationSeconds };
+        return { ...audio, durationSeconds: fixture.durationSeconds, iterations: 1 };
       });
-      for (const audio of target === "cpu" ? audios.slice(0, 1) : audios) {
-        job.controller.signal.throwIfAborted();
-        await job.host.transcribe(audio.samples, audio.sampleRate);
-      }
-      for (const audio of audios) {
-        audio.iterations = 1;
-        if (target === "gpu") {
-          job.controller.signal.throwIfAborted();
-          const pilot = await job.host.measure(audio.samples, audio.sampleRate);
-          if (!Number.isFinite(pilot.elapsedMs) || pilot.elapsedMs <= 0) throw new Error("Invalid warm-up timing");
-          // Fast GPU calls otherwise last only ~100 ms. Average native repeats
-          // over ~2 seconds to reduce short scheduling/timing fluctuations.
-          audio.iterations = Math.max(1, Math.min(32, Math.ceil(2000 / pilot.elapsedMs)));
+      let pilotsCompleted = 0;
+      async function prepareHost(signal) {
+        if (!job.host) {
+          if (target === "gpu" && device === "gpu") {
+            // Share one CUDA allocation with the selected dictation engine,
+            // including on GPUs that cannot hold two copies of the model.
+            const host = await startBackground(userDataPath);
+            signal.throwIfAborted();
+            job.host = host;
+          } else {
+            job.host = createHost(modelConfig(target, userDataPath), target === "gpu" ? path.join(gpu.nativeDir(userDataPath, card.build), "sherpa-onnx.node") : undefined, card?.uuid || card?.index);
+            await job.host.ready();
+          }
         }
+        const host = job.host;
+        if (job.warmed) return host;
+        for (const audio of target === "cpu" ? audios.slice(0, 1) : audios) {
+          signal.throwIfAborted();
+          await host.transcribe(audio.samples, audio.sampleRate, true);
+        }
+        // Restore the CUDA warm-up after foreground work or a worker restart.
+        // Preserve the original adaptive window and exclude these calls.
+        for (const audio of audios.slice(0, pilotsCompleted)) {
+          signal.throwIfAborted();
+          await host.measure(audio.samples, audio.sampleRate);
+        }
+        signal.throwIfAborted();
+        job.warmed = true;
+        return host;
+      }
+
+      await benchmarkStep(job, prepareHost);
+      if (target === "gpu") for (const audio of audios) {
+        const pilot = await benchmarkStep(job, async signal => {
+          const host = await prepareHost(signal);
+          signal.throwIfAborted();
+          return host.measure(audio.samples, audio.sampleRate);
+        });
+        if (!Number.isFinite(pilot.elapsedMs) || pilot.elapsedMs <= 0) throw new Error("Invalid warm-up timing");
+        // Fast GPU calls otherwise last only ~100 ms. Average native repeats
+        // over ~2 seconds to reduce short scheduling/timing fluctuations.
+        audio.iterations = Math.max(1, Math.min(32, Math.ceil(2000 / pilot.elapsedMs)));
+        pilotsCompleted++;
       }
       const blocks = [];
       const repeats = target === "cpu" ? CPU_REPEATS : REPEATS;
       for (let block = 0; block < MAX_BLOCKS; block++) {
-        const beforeGpu = target === "gpu" ? await gpuTelemetry(card, job.controller.signal) : null;
+        const pauses = job.pauses;
+        const beforeGpu = target === "gpu" ? await benchmarkStep(job, signal => gpuTelemetry(card, signal)) : null;
         const beforeCpu = cpuTimes();
         const samples = [];
         for (let repeat = 0; repeat < repeats; repeat++) for (let i = 0; i < audios.length; i++) {
-          job.controller.signal.throwIfAborted();
           // Rotate lengths; no duration is always measured first or last.
           const audio = audios[(i + repeat + block) % audios.length];
-          const start = performance.now();
-          const { elapsedMs, cpuMs } = await job.host.measure(audio.samples, audio.sampleRate, audio.iterations);
-          const roundTripMs = performance.now() - start;
-          if (!Number.isFinite(elapsedMs) || elapsedMs <= 0) throw new Error("Invalid worker timing");
-          samples.push({ durationSeconds: audio.durationSeconds, elapsedMs, cpuMs, iterations: audio.iterations, roundTripMs, speedX: audio.durationSeconds * 1000 / elapsedMs });
+          const sample = await benchmarkStep(job, async signal => {
+            const host = await prepareHost(signal);
+            signal.throwIfAborted();
+            const start = performance.now();
+            const { elapsedMs, cpuMs } = await host.measure(audio.samples, audio.sampleRate, audio.iterations);
+            const roundTripMs = performance.now() - start;
+            if (!Number.isFinite(elapsedMs) || elapsedMs <= 0) throw new Error("Invalid worker timing");
+            return { durationSeconds: audio.durationSeconds, elapsedMs, cpuMs, iterations: audio.iterations, roundTripMs, speedX: audio.durationSeconds * 1000 / elapsedMs };
+          });
+          samples.push(sample);
         }
         const afterCpu = cpuTimes();
-        const afterGpu = target === "gpu" ? await gpuTelemetry(card, job.controller.signal) : null;
-        job.controller.signal.throwIfAborted();
-        blocks.push({ samples, telemetry: { recordedAt: new Date().toISOString(), cpuUsagePercent: cpuUsage(beforeCpu, afterCpu), gpuBefore: beforeGpu, gpuAfter: afterGpu } });
+        const afterGpu = target === "gpu" ? await benchmarkStep(job, signal => gpuTelemetry(card, signal)) : null;
+        // Whole-block telemetry would include dictation during a pause.
+        const uninterrupted = pauses === job.pauses;
+        blocks.push({ samples, telemetry: {
+          recordedAt: new Date().toISOString(),
+          cpuUsagePercent: uninterrupted ? cpuUsage(beforeCpu, afterCpu) : null,
+          gpuBefore: uninterrupted ? beforeGpu : null,
+          gpuAfter: uninterrupted ? afterGpu : null,
+        } });
         const result = summarize(blocks, repeats);
         if (result.stable || blocks.length === MAX_BLOCKS) return result;
       }
     } finally {
-      await job.host?.stop();
+      await stopBenchmarkHost(job);
       if (benchmarkJob === job) benchmarkJob = null;
     }
   })();
@@ -165,7 +265,7 @@ function measureSpeed(target, userDataPath) {
 
 function configureDevice(value) { if (!recognizer && !loadPromise) device = value === "gpu" ? "gpu" : "cpu"; }
 async function switchDevice(next, userDataPath) {
-  await cancelBenchmark();
+  await pauseBenchmark();
   if (!["cpu", "gpu"].includes(next)) throw new Error("Invalid speech device.");
   if (switching || activeTranscriptions || installPromise) throw new Error("Please finish the current dictation or model download before switching devices.");
   if (next === device && engineState === "ready") return;
@@ -364,7 +464,6 @@ function decodeWavPcm16(buffer) {
 }
 
 function startBackground(userDataPath) {
-  if (benchmarkJob) return cancelBenchmark().then(() => startBackground(userDataPath));
   if (process.env.OPENFLOW_SMOKE === "1") {
     engineState = "ready";
     return Promise.resolve(null);
@@ -412,6 +511,10 @@ async function stopBackground() {
   generation += 1;
   const previous = recognizer;
   recognizer = null;
+  if (previous && benchmarkJob?.host === previous) {
+    benchmarkJob.host = null;
+    benchmarkJob.warmed = false;
+  }
   loadPromise = null;
   engineState = "stopped";
   activeModelDir = "";
@@ -422,14 +525,15 @@ async function transcribeWav(wavBuffer, userDataPath) {
   if (switching) throw new Error("The speech model is switching devices. Please wait a moment.");
   activeTranscriptions += 1;
   try {
-  const inst = await startBackground(userDataPath);
-  if (!inst) return { text: "", language: "" };
-  const { samples, sampleRate } = decodeWavPcm16(wavBuffer);
-  if (!samples.length) return { text: "", language: "" };
-  const result = await inst.transcribe(samples, sampleRate);
-  const text = result && typeof result.text === "string" ? result.text.trim() : "";
-  const language = result && typeof result.language === "string" ? result.language.replace(/^<\|?|\|?>$/g, "") : "";
-  return { text, language };
+    await pauseBenchmark();
+    const inst = await startBackground(userDataPath);
+    if (!inst) return { text: "", language: "" };
+    const { samples, sampleRate } = decodeWavPcm16(wavBuffer);
+    if (!samples.length) return { text: "", language: "" };
+    const result = await inst.transcribe(samples, sampleRate);
+    const text = result && typeof result.text === "string" ? result.text.trim() : "";
+    const language = result && typeof result.language === "string" ? result.language.replace(/^<\|?|\|?>$/g, "") : "";
+    return { text, language };
   } finally { activeTranscriptions -= 1; }
 }
 
@@ -467,6 +571,8 @@ module.exports = {
   switchDevice,
   configureDevice,
   measureSpeed,
+  pauseBenchmark,
+  resumeBenchmark,
   cancelBenchmark,
   speedIdentity,
 };

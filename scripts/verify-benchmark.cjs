@@ -16,13 +16,13 @@ app.whenReady().then(async()=>{
   loaded._compile(fs.readFileSync(filename,"utf8").split("const gotLock = app.requestSingleInstanceLock();")[0]+`
    store=createStore(":memory:");store.updateSettings({onboardingDone:true,aiFeaturesOnboardingDone:true});
    cachedApiKey="";apiKeyStatus={ready:()=>false,status:()=>({state:"missing"})};textCompletion={usable:()=>false};
-   module.exports={actions,store,setWindow:win=>mainWindow=win,setBusy:value=>dictating=value,
+   module.exports={actions,store,setWindow:win=>mainWindow=win,startCapture:()=>{beginDictate(0,"symbol");return captureId;},stopCapture:()=>endDictate(),
     start:()=>{delete process.env.OPENFLOW_SMOKE;setupSpeedChecks();process.env.OPENFLOW_SMOKE="1";},
-    interrupt:()=>preemptSpeedCheck(),stop:()=>speedBenchmark.dispose(),
+    stop:()=>speedBenchmark.dispose(),
     syncEngine:()=>{delete process.env.OPENFLOW_SMOKE;syncSttEngine();process.env.OPENFLOW_SMOKE="1";}};`,filename);
   api=loaded.exports;
   const parakeet=require("../src/parakeet"),gpu=require("../src/gpu");
-  let installed=false,device="cpu",pending,backgroundStarts=0;
+  let installed=true,device="cpu",pending,paused=false,backgroundStarts=0,finishTranscription;
   const calls=[];
   gpu.status=()=>({available:true,installed,checked:true,device:{name:"Test GPU",build:"cuda11"}});
   gpu.detect=async()=>gpu.status();gpu.install=async()=>{installed=true;};
@@ -30,6 +30,9 @@ app.whenReady().then(async()=>{
   parakeet.startBackground=async()=>{backgroundStarts++;};
   parakeet.isModelInstalled=()=>true;parakeet.speedIdentity=target=>`${target}-fixed-hardware`;
   parakeet.switchDevice=async target=>{device=target;};
+  parakeet.pauseBenchmark=()=>{if (pending) {paused=true;return Promise.resolve();}};
+  parakeet.resumeBenchmark=()=>{paused=false;};
+  parakeet.transcribeWav=()=>new Promise(resolve=>{assert.equal(paused,true);finishTranscription=resolve;});
   parakeet.measureSpeed=target=>new Promise((resolve,reject)=>{calls.push(target);pending={target,resolve,reject};});
   parakeet.cancelBenchmark=async()=>{pending?.reject(new Error("Interrupted by user"));pending=null;};
   win=new BrowserWindow({show:false,width:820,height:900,webPreferences:{preload:path.join(root,"electron/preload.cjs"),contextIsolation:true,backgroundThrottling:false}});
@@ -45,7 +48,7 @@ app.whenReady().then(async()=>{
    assert.ok(lift>1.5&&lift<=2.1,`Subtle two-pixel dot lift: ${lift}`);
   };
   await until("Boolean(state.desk)");
-  await js("state.view='settings';state.sttInfoParakeet=true;state.sttInfoOpenai=true;load()");
+  await js("state.view='settings';state.sttInfoParakeet=true;load()");
   assert.match(await js("document.querySelector('[data-processing-speeds]').textContent"),/CPU.*5–35×.*GPU.*50–100×/);
   assert.match(await js("document.querySelector('[data-stt-select=parakeet] .engine-info-view').textContent"),/95%.*WER.*5,1%/);
   assert.match(await js("document.querySelector('[data-stt-select=openai] .engine-info-view').textContent"),/96%.*WER.*3,6%/);
@@ -60,21 +63,43 @@ app.whenReady().then(async()=>{
   await checkDots();
   await js("new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))");
   fs.writeFileSync(path.join(evidence,"measuring-cpu.png"),(await win.webContents.capturePage()).toPNG());
-  api.setBusy(true);api.interrupt();
-  await until("state.desk.settings.parakeet.speeds?.cpu?.state==='pending'");
+  const capture = api.startCapture();
+  assert.equal(paused,true);
+  api.stopCapture();
+  const {token} = api.actions["speech.session"]({});
+  assert.equal(api.actions["speech.part"]({token,audio:Buffer.alloc(128)}),true);
+  const finishing = api.actions["speech.finish"]({token});
+  await pause(40);
+  assert.equal(paused,true,"Stop recording alone cannot resume a pending measurement");
+  assert.equal(backgroundStarts,2,"The selected engine is warmed during recording");
+  assert.equal(await js("state.desk.settings.parakeet.speeds?.cpu?.state"),"measuring");
   assert.equal(fs.existsSync(path.join(app.getPath("userData"),"speech-speed.json")),false);
-  api.setBusy(false);
-  await until("state.desk.settings.parakeet.speeds?.cpu?.state==='measuring'");
+  finishTranscription({text:"",language:""});
+  assert.equal((await finishing).empty,true);
+  await api.actions["speech.captureDone"]({captureId:capture,token});
+  assert.equal(paused,false);
+  const silentCapture = api.startCapture();
+  api.stopCapture();
+  assert.equal(paused,true);
+  await api.actions["speech.captureDone"]({captureId:silentCapture});
+  assert.equal(paused,false,"Silent recordings release the benchmark too");
+  assert.deepEqual(calls,["cpu"]);
   const complete=()=>{
    const factor=pending.target==="gpu"?10:1;
    const finish=pending.resolve;pending=null;finish(measuredResult([factor,factor]));
   };
   complete();await until("state.desk.settings.parakeet.speeds?.cpu?.state==='measured'");
-  assert.match(await js("document.querySelector('[data-processing-speeds]').textContent"),/CPU.*10,0×.*GPU.*50–100×/);
+  await until("state.desk.settings.parakeet.speeds?.gpu?.state==='measuring'");
+  assert.match(await js("document.querySelector('[data-processing-speeds]').textContent"),/CPU.*10,0×.*GPU.*Measuring/);
   assert.match(await js("document.querySelector('[data-stt-select=parakeet] .engine-info-view').textContent"),/10,0×/);
   assert.equal(await js("document.querySelector('[data-stt-select=parakeet] .engine-metric-row:last-child .engine-bar-fill').style.width"),"10%");
   assert.equal(await js("document.querySelector('#api-key').value"),"unsaved-benchmark-input");
   await js("window.__measuringModel=state.desk.settings.parakeet;paintModelProgress({...__measuringModel,speeds:{cpu:{state:'measuring',previousSpeedX:10},gpu:{state:'measuring',previousSpeedX:100}}})");
+  const speedStyles = await js("(()=>{const style=el=>{const s=getComputedStyle(el);return [s.fontWeight,s.color];};return [...document.querySelectorAll('.processing-speed strong')].map(value=>[style(value),...Array.from(value.querySelectorAll('.speed-measuring, .speed-measuring-dots > span'),style)]);})()");
+  assert.equal(speedStyles[0].length,5,"Check the speed value, Measuring and all three dots");
+  assert.deepEqual(speedStyles[0],speedStyles[1],"CPU and GPU share the same weight and contrast");
+  assert.equal(await js("document.querySelectorAll('.processing-speed[title], .processing-speed [title]').length"),0,"CPU and GPU speed values have no tooltip");
+  assert.ok(speedStyles[0].every(([weight])=>weight==="700"));
   win.setContentSize(720,900);
   assert.equal(await js("document.querySelectorAll('[data-processing-speeds] .speed-measuring-dots').length"),2,"Show current measurement even when an older speed exists");
   assert.equal(await js("(()=>{const row=document.querySelector('[data-processing-speeds]');return row.scrollWidth<=row.clientWidth+1;})()"),true);
@@ -90,8 +115,14 @@ app.whenReady().then(async()=>{
   assert.match(await js("document.querySelector('[data-processing-speeds]').textContent"),/CPU.*≈12,0×/);
   assert.match(await js("document.querySelector('[data-stt-select=parakeet] .engine-metric-row:last-child strong').title"),/Provisional/);
   await js("paintModelProgress(__verifiedModel);delete window.__verifiedModel");
-  await api.actions["parakeet.device.switch"]({device:"gpu",confirmed:true,install:true});
-  await js("load()");await until("state.desk.settings.parakeet.speeds?.gpu?.state==='measuring'");
+  await js("load()");
+  await until("state.desk.settings.parakeet.speeds?.gpu?.state==='measuring'");
+  assert.deepEqual(calls,["cpu","gpu"],"GPU follows CPU automatically without a device switch");
+  const activeMeasurement = pending;
+  await api.actions["parakeet.device.switch"]({device:"gpu",confirmed:true});
+  assert.equal(pending,activeMeasurement);
+  assert.equal(paused,false);
+  await js("load()");
   await checkDots();
   await win.webContents.debugger.sendCommand("Emulation.setEmulatedMedia",{features:[{name:"prefers-reduced-motion",value:"reduce"}]});
   assert.equal(await js("getComputedStyle(document.querySelector('[data-processing-speeds] .speed-measuring-dots > span')).animationName"),"none");
@@ -109,6 +140,12 @@ app.whenReady().then(async()=>{
    await js(`document.documentElement.dataset.theme='${theme}';render();document.querySelector('main').scrollTop=0;new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))`);
    const boxes=await js("[...document.querySelectorAll('.engine-info-view')].map(el=>({overflow:el.scrollHeight>el.clientHeight+1,width:el.getBoundingClientRect().width}))");
    assert.ok(boxes.every(box=>!box.overflow));
+   const align=await js("(()=>{const box=document.querySelector('.gpu-switch-row').getBoundingClientRect(),slider=document.querySelector('.gpu-switch-row .mode-slider-wrap').getBoundingClientRect();return Math.abs((box.top+box.bottom-slider.top-slider.bottom)/2);})()");
+   assert.ok(align<1,"Switch is centered against the full Parakeet box");
+   const weights=await js("[...document.querySelectorAll('.processing-speed strong')].map(el=>getComputedStyle(el).fontWeight)");
+   assert.deepEqual(weights,["700","700"]);
+   const colors=await js("[...document.querySelectorAll('.processing-speed strong')].map(el=>getComputedStyle(el).color)");
+   assert.equal(colors[0],colors[1],"Measured CPU and GPU values share the same contrast");
    const label=await js("(()=>{const label=document.querySelector('.processing-speed-label'),gpu=document.querySelectorAll('.processing-speed')[1],row=label.parentElement;return {text:label.textContent,color:getComputedStyle(label).color,multilingual:getComputedStyle(document.querySelector('.engine-multilingual')).color,sameLine:Math.abs(label.getBoundingClientRect().top-gpu.getBoundingClientRect().top)<3,overflow:row.scrollWidth>row.clientWidth+1};})()");
    assert.equal(label.text,"(Speed)");assert.equal(label.color,label.multilingual);assert.equal(label.sameLine,true);assert.equal(label.overflow,false);
    fs.writeFileSync(path.join(evidence,`measured-${theme}-${width}.png`),(await win.webContents.capturePage()).toPNG());
@@ -124,7 +161,7 @@ app.whenReady().then(async()=>{
    assert.equal(await js("getComputedStyle(document.querySelector('.gpu-model-tooltip')).visibility"),"hidden");
   }
   await api.stop();win.destroy();
-  console.log(JSON.stringify({verified:true,automaticStartup:true,interruptedForUser:true,cpuAndGpuMedian:true,installationTrigger:true,cache:true,noHistory:true,unsavedInputPreserved:true,animatedDotsCpuAndGpu:true,reducedMotion:true,calls}));
+  console.log(JSON.stringify({verified:true,automaticStartup:true,pausedForUser:true,cpuAndGpuMedian:true,deviceSwitchPreservesMeasurement:true,cache:true,noHistory:true,unsavedInputPreserved:true,animatedDotsCpuAndGpu:true,reducedMotion:true,calls}));
   app.exit(0);
  }catch(error){console.error(error);await api?.stop();if(win&&!win.isDestroyed())win.destroy();app.exit(1);}
 });

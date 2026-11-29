@@ -1,7 +1,7 @@
 "use strict";
 const test=require("node:test"),assert=require("node:assert/strict"),fs=require("node:fs"),path=require("node:path"),vm=require("node:vm");
 const {createRequire}=require("node:module");
-function fixture({blocked=false,drift=false,speedFactor=1}={}) {
+function fixture({blocked=false,drift=false,speedFactor=1,measureGate}={}) {
   const filename=path.resolve(__dirname,"../src/parakeet.js"),realRequire=createRequire(filename),hosts=[];
   const files=JSON.parse(fs.readFileSync(filename,"utf8").match(/const REQUIRED_FILES = (\[[\s\S]*?\n\]);/)[1]);
   let clock=0;
@@ -12,9 +12,10 @@ function fixture({blocked=false,drift=false,speedFactor=1}={}) {
     if(name==="./benchmark-telemetry")return {cpuTimes:()=>({total:1,idle:1}),cpuUsage:()=>12,gpuTelemetry:async()=>null};
     if(name==="./parakeet-host")return {createHost(config,nativePath,deviceId,options){
       let rejectPending;
-      const host={config,nativePath,deviceId,options,lengths:[],measured:[],iterations:[],stopped:false,ready:async()=>{},isRunning:()=>!host.stopped,
+      const host={config,nativePath,deviceId,options,lengths:[],measured:[],iterations:[],pauses:0,stopped:false,ready:async()=>{},isRunning:()=>!host.stopped,
         transcribe:async samples=>{host.lengths.push(samples.length);if(blocked)return new Promise((_,reject)=>{rejectPending=reject;});return {text:"discard this benchmark transcript"};},
-        measure:async(samples,rate,iterations)=>{const factor=drift?1+Math.floor(host.measured.length/(config.modelConfig.provider==='cpu'?9:15))*.3:1;host.measured.push(samples.length);host.iterations.push(iterations);return {elapsedMs:({160000:1000,480000:2000,960000:10000})[samples.length]/factor/speedFactor};},
+        measure:async(samples,rate,iterations)=>{const factor=drift?1+Math.floor(host.measured.length/(config.modelConfig.provider==='cpu'?9:15))*.3:1;host.measured.push(samples.length);host.iterations.push(iterations);await measureGate?.(host, samples.length, () => new Promise((_,reject) => { rejectPending=reject; }));return {elapsedMs:({160000:1000,480000:2000,960000:10000})[samples.length]/factor/speedFactor};},
+        pauseMeasurement:async()=>{host.pauses++;rejectPending?.(new Error("Speed check paused"));rejectPending=undefined;},
         stop:async()=>{host.stopped=true;rejectPending?.(new Error("worker stopped"));}};
       hosts.push(host);return host;
     }};
@@ -96,4 +97,102 @@ test("cancelling a running native benchmark stops its worker and leaves no measu
   for(let n=0;n<10&&!hosts[0]?.lengths.length;n++)await Promise.resolve();
   await model.cancelBenchmark();await rejected;
   assert.equal(hosts[0].stopped,true);assert.equal(model.getStatus("profile").benchmarking,false);
+});
+
+for (const device of ["cpu", "gpu"]) {
+  test(`a ${device} pause during a timed sample preserves completed timings and the device order`, async () => {
+    let reachedSample;
+    const started = new Promise(resolve => { reachedSample = resolve; });
+    const pilotCount = device === "gpu" ? 3 : 0;
+    const {model,hosts}=fixture({measureGate: (host, length, block) => {
+      if (host === hosts[0] && host.measured.length === pilotCount + 5) {
+        reachedSample(length);
+        return block();
+      }
+    }});
+    const run = model.measureSpeed(device, "profile");
+    const interruptedLength = await started;
+    await model.pauseBenchmark();
+    assert.equal(hosts[0].stopped, true);
+    assert.equal(model.getStatus("profile").benchmarking, device);
+
+    await model.switchDevice("gpu", "profile");
+    assert.equal(model.getStatus("profile").device, "gpu");
+    const wav = fs.readFileSync(path.resolve(__dirname,"../src/benchmark-audio/speech-10s.wav"));
+    assert.equal((await model.transcribeWav(wav, "profile")).text, "discard this benchmark transcript");
+    assert.equal(hosts.length, 2, "benchmark must stay idle during the whole foreground operation");
+
+    model.resumeBenchmark();
+    const result = await run;
+    const resumedHost = device === "gpu" ? hosts[1] : hosts[2];
+    assert.equal(resumedHost.measured[pilotCount], interruptedLength, "retry only the measurement that overlapped the pause");
+    assert.deepEqual([...hosts[0].measured.slice(pilotCount, -1), ...resumedHost.measured.slice(pilotCount)],
+      Array.from(result.blocks).flatMap(block => Array.from(block.samples, sample => sample.durationSeconds * 16000)));
+    assert.equal(resumedHost.config.modelConfig.provider, device === "gpu" ? "cuda" : "cpu");
+    assert.equal(hosts[1].stopped, false, "leave the selected dictation worker warm");
+    assert.equal(result.stable, true);
+    assert.equal(result.speedX, 10);
+    assert.equal(result.blocks[0].telemetry.cpuUsagePercent, null);
+    assert.equal(result.blocks[1].telemetry.cpuUsagePercent, 12);
+    assert.equal(model.getStatus("profile").benchmarking, false);
+  });
+}
+
+test("active CUDA benchmarking yields a warm worker to dictation and resumes on that worker", async () => {
+  let entered;
+  const enteredSample = new Promise(resolve => { entered = resolve; });
+  const {model,hosts}=fixture({measureGate: (host, _length, block) => {
+    if (host.measured.length === 4) { entered(); return block(); }
+  }});
+  model.configureDevice("gpu");
+  await model.startBackground("profile");
+  const run = model.measureSpeed("gpu", "profile");
+  await enteredSample;
+  await model.pauseBenchmark();
+  assert.equal(hosts.length,1);
+  assert.equal(hosts[0].pauses,1);
+  assert.equal(hosts[0].stopped,false);
+  assert.equal(model.getStatus("profile").state,"ready");
+
+  const wav = fs.readFileSync(path.resolve(__dirname,"../src/benchmark-audio/speech-10s.wav"));
+  const transcript = await model.transcribeWav(wav,"profile");
+  assert.ok(transcript.text);
+  assert.equal(hosts[0].measured.length,4,"No timed work runs during dictation");
+  model.resumeBenchmark();
+  const result = await run;
+  assert.equal(result.stable,true);
+  assert.equal(result.speedX,10);
+  assert.equal(hosts.length,1);
+  assert.equal(hosts[0].stopped,false);
+  await model.stopBackground();
+});
+
+test("the native worker yields after one decode and discards the interrupted timing", async () => {
+  const handlers = {}, sent = [];
+  let decoded = 0, unblock;
+  const recognizer = {
+    createStream: () => ({ acceptWaveform: () => {} }),
+    decodeAsync: async () => {
+      decoded++;
+      if (decoded === 2) await new Promise(resolve => { unblock = resolve; });
+      return { text: "ready", lang: "en" };
+    },
+  };
+  const filename = path.resolve(__dirname,"../src/parakeet-worker.js");
+  vm.runInNewContext(fs.readFileSync(filename,"utf8"),{
+    Buffer, Float32Array, process: { on: (event, fn) => { handlers[event] = fn; }, send: message => sent.push(message) },
+    require: name => name === "node:perf_hooks" ? { performance } : { OfflineRecognizer: { createAsync: async () => recognizer } },
+  });
+  await handlers.message({id:1,type:"load",config:{}});
+  const audio = {type:"transcribe",samples:Buffer.from(new Float32Array(160).buffer).toString("base64"),sampleRate:16000};
+  const batch = handlers.message({...audio,id:2,benchmark:true,iterations:5});
+  await handlers.message({id:3,type:"pause-measurement"});
+  assert.equal(sent[1].paused,true);
+  unblock();
+  await batch;
+  assert.equal(decoded,2);
+  assert.equal(sent[2].error,"Speed check paused");
+  assert.equal(sent[2].result,undefined);
+  await handlers.message({...audio,id:4});
+  assert.equal(sent[3].result.text,"ready");
 });

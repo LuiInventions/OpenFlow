@@ -65,19 +65,50 @@ let speechChain = Promise.resolve();
 let deviceOperation = false;
 let speedBenchmark = null;
 const speechSessions = new Map();
+const pendingCaptures = new Set();
+let captureId = 0;
 const root = path.join(__dirname, "..");
 
 function speechModelStatus(userData = app.getPath("userData")) {
   const status = parakeet.getStatus(userData);
   return speedBenchmark ? { ...status, speeds: speedBenchmark.status() } : status;
 }
-function preemptSpeedCheck() {
-  if (speedBenchmark) speedBenchmark.interrupt().then(() => { if (!quitting) syncSttEngine(); }).catch(() => {});
+function speechInUse() {
+  return dictating || pendingCaptures.size > 0 || speechSessions.size > 0;
+}
+function prioritizeDictation() {
+  const paused = parakeet.pauseBenchmark();
+  if (!paused || store.getSettings().sttEngine === "openai") return;
+  // Load the selected engine as soon as measuring releases it, while recording
+  // is still in progress.
+  paused.then(() => {
+    if (!quitting && speechInUse() && store.getSettings().sttEngine !== "openai") {
+      return parakeet.startBackground(app.getPath("userData"));
+    }
+  }).catch(() => {});
+}
+function resumeSpeedCheck() {
+  if (quitting || speechInUse() || deviceOperation) return;
+  parakeet.resumeBenchmark();
+  speedBenchmark?.schedule(0);
+}
+async function releaseSpeechSession(token) {
+  const session = speechSessions.get(token);
+  if (!session || session.finishing) return;
+  session.finishing = true;
+  await session.pending;
+  speechSessions.delete(token);
+}
+function resetCapture() {
+  dictating = false;
+  dictateSource = "";
+  pendingCaptures.clear();
+  Promise.all([...speechSessions.keys()].map(releaseSpeechSession)).finally(resumeSpeedCheck);
 }
 function setupSpeedChecks() {
   if (process.env.OPENFLOW_SMOKE === "1") return;
   const userData = app.getPath("userData");
-  const busy = () => quitting || dictating || speechSessions.size > 0 || deviceOperation || parakeet.getStatus(userData).downloading || parakeet.getStatus(userData).switching || parakeet.getStatus(userData).state === "loading" || gpu.status(userData).installing;
+  const busy = () => quitting || speechInUse() || deviceOperation || parakeet.getStatus(userData).downloading || parakeet.getStatus(userData).switching || parakeet.getStatus(userData).state === "loading" || gpu.status(userData).installing;
   speedBenchmark = createSpeechBenchmark({
     userData, version: require("../package.json").version,
     identity: target => parakeet.speedIdentity(target, userData),
@@ -208,7 +239,8 @@ function beginDictate(hwnd, source) {
   }
   rememberTarget(hwnd);
   dictating = true;
-  preemptSpeedCheck();
+  pendingCaptures.add(++captureId);
+  prioritizeDictation();
   dictateSource = next;
   unmuteMic();
   if (overlayWindow && !overlayWindow.isDestroyed()) {
@@ -216,7 +248,7 @@ function beginDictate(hwnd, source) {
     overlayWindow.setOpacity(1);
     overlayWindow.setIgnoreMouseEvents(false);
   }
-  sendBar({ type: "start", source: next });
+  sendBar({ type: "start", source: next, captureId });
 }
 
 function endDictate() {
@@ -280,14 +312,14 @@ function needsOnboarding() {
   return !store.getSettings().onboardingDone;
 }
 
-function syncSttEngine() {
+function syncSttEngine(allowPausedBenchmark = false) {
   if (!store || process.env.OPENFLOW_SMOKE === "1") return;
   const settings = store.getSettings();
-  if (deviceOperation || parakeet.getStatus(app.getPath("userData")).benchmarking) return;
+  if (deviceOperation || (!allowPausedBenchmark && parakeet.getStatus(app.getPath("userData")).benchmarking)) return;
   if (settings.sttEngine === "openai") {
     parakeet.stopBackground();
   } else if (parakeet.getStatus(app.getPath("userData")).installed) {
-    parakeet.startBackground(app.getPath("userData")).then(() => {
+    return parakeet.startBackground(app.getPath("userData")).then(() => {
       if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("model-install-progress", speechModelStatus());
     }).catch(async () => {
       if (parakeet.getStatus(app.getPath("userData")).device === "gpu") {
@@ -299,6 +331,16 @@ function syncSttEngine() {
       }
     });
   }
+}
+
+function warmSttAtStartup() {
+  const model = parakeet.getStatus(app.getPath("userData"));
+  if (!model.benchmarking) return syncSttEngine();
+  if (store.getSettings().sttEngine === "openai" || !model.installed || model.state === "ready") return;
+  if (model.benchmarking === "gpu" && model.device === "gpu") return;
+  // Preserve the ordinary startup warm-up even if a separate benchmark is
+  // running. Pause its native work for the duration of model initialization.
+  parakeet.pauseBenchmark()?.then(() => syncSttEngine(true)).catch(() => {}).finally(resumeSpeedCheck);
 }
 
 function showMain(refresh) {
@@ -1149,7 +1191,7 @@ function openSpeechSession(payload) {
   const token = crypto.randomUUID();
   const now = Date.now();
   for (const [key, session] of speechSessions) {
-    if (now - session.created > 6 * 60 * 60 * 1000) speechSessions.delete(key);
+    if (now - session.created > 6 * 60 * 60 * 1000) void releaseSpeechSession(key);
   }
   const sttEngine = store && store.getSettings().sttEngine === "openai" ? "openai" : "parakeet";
   speechSessions.set(token, {
@@ -1162,7 +1204,7 @@ function openSpeechSession(payload) {
     voice: Boolean(payload && payload.voice),
     targetHwnd,
   });
-  preemptSpeedCheck();
+  prioritizeDictation();
   return { token };
 }
 
@@ -1302,6 +1344,8 @@ function createWindows() {
       sandbox: true,
     },
   });
+  overlayWindow.webContents.on("render-process-gone", resetCapture);
+  overlayWindow.on("closed", resetCapture);
   overlayWindow.webContents.setBackgroundThrottling(false);
   overlayWindow.loadFile(path.join(root, "renderer", "overlay.html"));
   overlayWindow.once("ready-to-show", () => {
@@ -1513,12 +1557,12 @@ const actions = {
   },
   "parakeet.device.switch": async payload => {
     if (payload?.confirmed !== true || !["cpu", "gpu"].includes(payload.device)) throw new Error("Please confirm the device switch first.");
-    if (deviceOperation || dictating || speechSessions.size || parakeet.getStatus(app.getPath("userData")).downloading) throw new Error("Please finish dictating or downloading the model before switching devices.");
+    if (deviceOperation || speechInUse() || parakeet.getStatus(app.getPath("userData")).downloading) throw new Error("Please finish dictating or downloading the model before switching devices.");
     deviceOperation = true;
     const userData = app.getPath("userData");
     const deliver = () => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("gpu-progress", { gpu: gpu.status(userData), parakeet: speechModelStatus(userData) }); };
     try {
-      await speedBenchmark?.interrupt();
+      await parakeet.pauseBenchmark();
       if (payload.device === "gpu") {
         await gpu.detect(true);
         if (!gpu.status(userData).available) throw new Error(gpu.status(userData).reason);
@@ -1534,7 +1578,7 @@ const actions = {
       store.updateSettings({ parakeetDevice: payload.device });
       if (store.getSettings().sttEngine === "openai") await parakeet.stopBackground();
       return { settings: publicSettings() };
-    } finally { deviceOperation = false; deliver(); speedBenchmark?.schedule(0); }
+    } finally { deviceOperation = false; deliver(); resumeSpeedCheck(); }
   },
   "parakeet.gpu.cancel": () => { gpu.cancel(); return { ok: true }; },
   "settings.verifyKey": async () => {
@@ -1643,7 +1687,7 @@ const actions = {
     }
     refreshDesk();
     if (patch.dictationShortcut || patch.customShortcut) syncChordShortcut(chordSpec(store.getSettings()));
-    if (patch.sttEngine) { preemptSpeedCheck(); syncSttEngine(); }
+    if (patch.sttEngine) syncSttEngine();
     applyFloatingBubbleState();
     return { settings: publicSettings(), hotkeyRegistered: true };
   },
@@ -1706,10 +1750,6 @@ const actions = {
     return true;
   },
   "voicenote.done": (payload) => {
-    if (dictating && dictateSource === "voicenote") {
-      dictating = false;
-      dictateSource = "";
-    }
     sendNoteVoice({ type: "done", error: payload && payload.error ? String(payload.error) : "" });
     return true;
   },
@@ -1817,11 +1857,22 @@ const actions = {
     clipboard.writeText(String(payload.text || ""));
     return true;
   },
+  "speech.captureDone": async (payload) => {
+    const id = payload?.captureId;
+    if (pendingCaptures.has(id) && id === captureId) {
+      dictating = false;
+      dictateSource = "";
+    }
+    await releaseSpeechSession(payload?.token);
+    pendingCaptures.delete(id);
+    resumeSpeedCheck();
+    return true;
+  },
   "speech.session": (payload) => openSpeechSession(payload),
   "speech.part": (payload) => {
     const session = speechSessions.get(payload.token);
     if (!session) throw new Error("Recording session expired.");
-    if (session.failed) return false;
+    if (session.failed || session.finishing) return false;
     const bytes = audioBytes(payload.audio);
     if (bytes.length < 45) return true;
     const mime = payload.mime || "audio/wav";
@@ -1857,28 +1908,35 @@ const actions = {
     });
     return true;
   },
-  "speech.finish": (payload) => enqueueSpeech(async () => {
+  "speech.finish": (payload) => {
     const session = speechSessions.get(payload.token);
-    if (!session) throw new Error("Recording session expired.");
-    speechSessions.delete(payload.token);
-    await session.pending;
-    if (session.failed) throw session.failed;
-    const raw = audio.joinTranscripts(session.texts);
-    if (!raw) return { empty: true, text: "" };
-    const prepared = flow.prepareTranscript(raw, library());
+    if (!session || session.finishing) throw new Error("Recording session expired.");
+    session.finishing = true;
+    return enqueueSpeech(async () => {
+      try {
+        await session.pending;
+        if (session.failed) throw session.failed;
+        const raw = audio.joinTranscripts(session.texts);
+        if (!raw) return { empty: true, text: "" };
+        const prepared = flow.prepareTranscript(raw, library());
 
-    if (typeof session !== "undefined" && session.voice && prepared.text) sendNoteVoice({ type: "final", text: prepared.text });
-    return commitTranscript(raw, prepared, {
-      appName: session.voice ? "Voice note" : payload.appName,
-      url: payload.url,
-      durationMs: payload.durationMs || 0,
-      language: session.language,
-      sttEngine: session.sttEngine,
-      targetHwnd: session.targetHwnd,
-      paste: !session.voice,
-      overlay: false,
+        if (session.voice && prepared.text) sendNoteVoice({ type: "final", text: prepared.text });
+        return await commitTranscript(raw, prepared, {
+          appName: session.voice ? "Voice note" : payload.appName,
+          url: payload.url,
+          durationMs: payload.durationMs || 0,
+          language: session.language,
+          sttEngine: session.sttEngine,
+          targetHwnd: session.targetHwnd,
+          paste: !session.voice,
+          overlay: false,
+        });
+      } finally {
+        speechSessions.delete(payload.token);
+        resumeSpeedCheck();
+      }
     });
-  }),
+  },
   "file.export": async () => {
     const choice = await dialog.showSaveDialog(mainWindow, {
       title: "Export OpenFlow",
@@ -1974,7 +2032,7 @@ if (!gotLock) {
     // Dictating earlier still works; the model then loads on first use.
     setTimeout(startChord, 600);
     setTimeout(() => { ensureMicrophone().catch(() => {}); }, 4000);
-    setTimeout(syncSttEngine, 9000);
+    setTimeout(warmSttAtStartup, 9000);
   });
 }
 

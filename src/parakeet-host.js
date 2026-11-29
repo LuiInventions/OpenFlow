@@ -48,8 +48,9 @@ function createHost(config, nativePath, deviceId) {
   return {
     ready: () => request({ type: "load", config, nativePath }),
     isRunning: () => !ended && !failure && child.connected,
-    transcribe: (samples, sampleRate) => request({ type: "transcribe", samples: Buffer.from(samples.buffer, samples.byteOffset, samples.byteLength).toString("base64"), sampleRate }),
+    transcribe: (samples, sampleRate, benchmarkWarmup = false) => request({ type: "transcribe", benchmarkWarmup, samples: Buffer.from(samples.buffer, samples.byteOffset, samples.byteLength).toString("base64"), sampleRate }),
     measure: (samples, sampleRate, iterations = 1) => request({ type: "transcribe", benchmark: true, iterations, samples: Buffer.from(samples.buffer, samples.byteOffset, samples.byteLength).toString("base64"), sampleRate }),
+    pauseMeasurement: () => request({ type: "pause-measurement" }),
     stop: () => new Promise(resolve => { if (ended) return resolve(); child.once("exit", resolve); child.kill(); }),
   };
 }

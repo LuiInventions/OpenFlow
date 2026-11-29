@@ -743,7 +743,7 @@ function processingSpeedsHtml(settings) {
   const model = settings.parakeet || {};
   return `<div class="processing-speeds" data-processing-speeds>${["cpu", "gpu"].map(device => {
     const speed = parakeetSpeed(model, device);
-    return `<span class="processing-speed${(settings.parakeetDevice === "gpu" ? "gpu" : "cpu") === device ? " is-selected" : ""}" title="${esc(speed.hint)}"><span>${device.toUpperCase()}</span><strong>${speedValueHtml(speed)}</strong></span>`;
+    return `<span class="processing-speed"><span>${device.toUpperCase()}</span><strong>${speedValueHtml(speed)}</strong></span>`;
   }).join("")}<span class="processing-speed-label">(Speed)</span></div>`;
 }
 
@@ -796,8 +796,22 @@ function paintModelProgress(model) {
 function openaiCardHtml(sttEngine) {
   const disabled = !state.desk?.settings?.hasWorkingKey;
   const isChecked = !disabled && sttEngine === "openai";
-  const isPinned = Boolean(state.sttInfoOpenai);
-  return `<div role="radio" tabindex="${disabled ? "-1" : "0"}" aria-disabled="${disabled}"${disabled ? ' inert title="Save an API key to use gpt-transcribe."' : ""} class="engine-option${isPinned ? " is-pinned" : ""}" data-stt-select="openai" aria-checked="${isChecked ? "true" : "false"}"><div class="engine-normal-view"><div class="engine-head"><strong>gpt-transcribe</strong><div class="engine-actions">${selectedCheckHtml(isChecked)}<button type="button" class="engine-info-btn" data-stt-info="openai" title="Model details" aria-label="Model details">${sttInfoIcon(false)}</button></div></div><p>Uses OpenAI gpt-transcribe with your personal API key.</p>${engineLanguageHtml()}</div><div class="engine-info-view"><div class="engine-info-head"><div class="engine-info-meta"><strong class="engine-info-title">gpt-transcribe</strong><span class="engine-info-tagline">Automatic AI error correction</span></div><div class="engine-actions">${selectedCheckHtml(isChecked)}<button type="button" class="engine-info-btn active" data-stt-info="openai" title="Close details" aria-label="Close details">${sttInfoIcon(true)}</button></div></div>${engineMetricsHtml([...referenceAccuracyRows("openai"), ["Speed (API ref.)", speedLabel(TRANSCRIBE_SPEED), speedBarPercent(TRANSCRIBE_SPEED), "API reference; actual speed depends on the service and connection."]])}</div></div>`;
+  const isPinned = !disabled && Boolean(state.sttInfoOpenai);
+  const label = isPinned ? "Close details" : "Model details";
+  const metrics = [...referenceAccuracyRows("openai"), ["Speed (API ref.)", speedLabel(TRANSCRIBE_SPEED), speedBarPercent(TRANSCRIBE_SPEED), "API reference; actual speed depends on the service and connection."]];
+  return `<div class="openai-engine-card">
+    <div role="radio" tabindex="${disabled ? "-1" : "0"}" aria-disabled="${disabled}"${disabled ? ' inert title="Save an API key to use gpt-transcribe."' : ""} class="engine-option${isPinned ? " is-pinned" : ""}" data-stt-select="openai" aria-checked="${isChecked}">
+      <div class="engine-normal-view">
+        <div class="engine-head"><strong>gpt-transcribe</strong>${selectedCheckHtml(isChecked)}</div>
+        <p>Uses OpenAI gpt-transcribe with your personal API key.</p>${engineLanguageHtml()}
+      </div>
+      <div class="engine-info-view">
+        <div class="engine-info-head"><div class="engine-info-meta"><strong class="engine-info-title">gpt-transcribe</strong><span class="engine-info-tagline">Automatic AI error correction</span></div>${selectedCheckHtml(isChecked)}</div>
+        ${engineMetricsHtml(metrics)}
+      </div>
+    </div>
+    <button type="button" class="engine-info-btn" data-stt-info="openai" title="${label}" aria-label="${label}">${sttInfoIcon(false)}${sttInfoIcon(true)}</button>
+  </div>`;
 }
 
 
@@ -1807,9 +1821,9 @@ document.addEventListener("DOMContentLoaded", () => {
       const engine = sttInfo.dataset.sttInfo;
       if (engine === "parakeet") {
         state.sttInfoParakeet = !state.sttInfoParakeet;
-      } else if (engine === "openai") {
+      } else if (engine === "openai" && state.desk?.settings?.hasWorkingKey) {
         state.sttInfoOpenai = !state.sttInfoOpenai;
-      }
+      } else return;
       render();
       return;
     }
@@ -2391,7 +2405,8 @@ document.addEventListener("DOMContentLoaded", () => {
     const sttInfo = event.target.closest("[data-stt-info]");
     if (sttInfo) {
       if (sttInfo.dataset.sttInfo === "parakeet") state.sttInfoParakeet = !state.sttInfoParakeet;
-      else state.sttInfoOpenai = !state.sttInfoOpenai;
+      else if (state.desk?.settings?.hasWorkingKey) state.sttInfoOpenai = !state.sttInfoOpenai;
+      else return;
       paintOnboarding();
       return;
     }

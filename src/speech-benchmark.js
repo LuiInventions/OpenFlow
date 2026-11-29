@@ -16,7 +16,12 @@ function createSpeechBenchmark({ userData, version, identity, available, isBusy,
   } catch {}
   const notify = () => { try { onChange(); } catch {} };
   function hardwareKey(device) { return JSON.stringify({ schema: 2, method: METHOD, device, identity: identity(device) }); }
-  function key(device) { return JSON.stringify({ version, hardware: hardwareKey(device) }); }
+  function key(device) {
+    // The local 1.5.60 test installer used the same app version. Refresh its
+    // GPU measurement once while retaining any confirmed hardware result.
+    const gpuRevision = device === "gpu" ? 1 : undefined;
+    return JSON.stringify({ version, hardware: hardwareKey(device), gpuRevision });
+  }
   function confirmed(device) {
     const saved = cache[device]?.confirmed;
     return saved?.identity === hardwareKey(device) && validResult(saved.result) && saved.result.stable ? saved : undefined;
@@ -35,7 +40,8 @@ function createSpeechBenchmark({ userData, version, identity, available, isBusy,
     return result;
   }
   function schedule(delay = delayMs) {
-    if (closed || timer || running) return;
+    if (closed || running || (timer && delay !== 0)) return;
+    clearTimeout(timer);
     timer = setTimeout(() => { timer = null; tick().catch(() => schedule(retryMs)); }, delay);
     timer.unref?.();
   }
@@ -64,7 +70,7 @@ function createSpeechBenchmark({ userData, version, identity, available, isBusy,
     task.promise = (async () => {
       try {
         const measured = await run(next);
-        if (closed || interrupted || isBusy() || !available()[next] || key(next) !== signature) return;
+        if (closed || interrupted || !available()[next] || key(next) !== signature) return;
         if (!validResult(measured)) throw new Error("Incomplete speed measurement");
         const previous = confirmed(next);
         const result = { ...measured, measuredAt: new Date().toISOString(), version };
@@ -84,10 +90,8 @@ function createSpeechBenchmark({ userData, version, identity, available, isBusy,
         if (states[next] === "measuring") states[next] = "pending";
         running = null;
         notify();
-        // Reload the user's selected engine after releasing the benchmark worker.
-        if (!closed) { try { Promise.resolve(onIdle()).catch(() => {}); } catch {} }
-        const pending = ["cpu", "gpu"].some(needs);
-        if (!closed && pending) schedule(retryMs);
+        if (!closed && ["cpu", "gpu"].some(needs)) schedule(0);
+        else if (!closed) { try { Promise.resolve(onIdle()).catch(() => {}); } catch {} }
       }
     })();
     await task.promise;
