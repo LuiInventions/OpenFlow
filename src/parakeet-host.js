@@ -2,7 +2,7 @@
 const { fork } = require("node:child_process");
 const path = require("node:path");
 
-function createHost(config, nativePath, deviceId, options = {}) {
+function createHost(config, nativePath, deviceId) {
   const env = { ...process.env, ELECTRON_RUN_AS_NODE: "1" };
   delete env.NODE_OPTIONS;
   if (nativePath) {
@@ -10,9 +10,6 @@ function createHost(config, nativePath, deviceId, options = {}) {
     env.CUDA_VISIBLE_DEVICES = String(deviceId ?? 0);
   }
   const child = fork(path.join(__dirname, "parakeet-worker.js"), [], { env, windowsHide: true, stdio: ["ignore", "ignore", "pipe", "ipc"] });
-  if (options.background) {
-    try { const os = require("node:os"); os.setPriority(child.pid, os.constants.priority.PRIORITY_BELOW_NORMAL); } catch {}
-  }
   const pending = new Map();
   let nextId = 0;
   let failure = "";
@@ -52,6 +49,7 @@ function createHost(config, nativePath, deviceId, options = {}) {
     ready: () => request({ type: "load", config, nativePath }),
     isRunning: () => !ended && !failure && child.connected,
     transcribe: (samples, sampleRate) => request({ type: "transcribe", samples: Buffer.from(samples.buffer, samples.byteOffset, samples.byteLength).toString("base64"), sampleRate }),
+    measure: (samples, sampleRate, iterations = 1) => request({ type: "transcribe", benchmark: true, iterations, samples: Buffer.from(samples.buffer, samples.byteOffset, samples.byteLength).toString("base64"), sampleRate }),
     stop: () => new Promise(resolve => { if (ended) return resolve(); child.once("exit", resolve); child.kill(); }),
   };
 }

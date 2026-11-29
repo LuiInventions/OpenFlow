@@ -42,22 +42,43 @@ installing/loading. Download rows update in place. Progress dialogs end below
 their active file boxes, without a pause action or dictation reminder. Optional runtime files remain
 outside the app/setup.
 
-Settings and Parakeet Info show automatic measurements for this PC. On each new
-app version, installed CPU and GPU models process bundled 10, 30 and 60 second
-speech WAV files while OpenFlow is idle. A separate low-priority worker uses the
-same model/configuration as dictation. Model loading and an actual speech warm-up
-are excluded; each timed call includes the normal worker IPC. The displayed value
-is the median of the three ratios (audio seconds / processing seconds), not an
-average of elapsed durations. Transcripts are discarded and never enter history,
-notes, paste or OpenAI requests. No microphone recording is needed.
+Settings and Parakeet Info show automatic measurements for this PC. Every new
+app version starts checking installed CPU/GPU models immediately, and a completed
+model download queues the check without waiting for low system load. Active
+OpenFlow recordings, model loading and device changes still take priority.
 
-The per-device `speech-speed.json` cache is keyed by app version, CPU/thread
-configuration, model file identities, audio fixture revision, and (for GPU) card,
-driver and runtime build. Same-version restarts reuse matching results. Installing
-a model later queues its measurement. Dictation, voice-note sessions and device
-switches cancel an active measurement; it retries when OpenFlow is idle. One
-recognizer allocation is used at a time and the selected engine is restored after
-the check. Failure retains an estimate and retries without changing the device.
+The normal-priority worker uses the same model/configuration as dictation. Each
+10, 30 and 60 second speech fixture is warmed once before timing. Two blocks each
+run every length five times in rotating order. Each duration's median is computed
+from the last two blocks (ten measurements), then the median of those three
+medians becomes the displayed speed. Timing is inside the worker around stream
+creation, waveform acceptance and native decode. IPC round-trip time is recorded
+separately; model loading, file verification and warm-up are excluded. Fast GPU
+calls average native repetitions over a target two-second timing window (up to
+32 repetitions), calibrated by untimed pilots; each repetition creates a fresh
+recognition stream. This reduces noise from very short individual GPU calls.
+
+Both blocks must have per-length median absolute deviations within 5%, and their
+medians must agree within 5% for every length. A third block can establish a
+stable consecutive pair. Otherwise the value is explicitly provisional; a prior
+verified result for matching hardware/model/method remains visible with an
+explanation. One later automatic recheck is allowed per app session. Genuine
+slowdowns are accepted when repeat measurements confirm them. This stability
+criterion is not a guarantee across different power, temperature or load states.
+
+The local speech-speed.json includes all raw samples/block summaries, optional
+GPU clocks/temperature/power/utilization and block CPU utilization. These values
+are diagnostic only, never used to postpone the first measurement. No transcript
+is returned from benchmark requests or sent to history, notes, paste or an API.
+No microphone recording is needed. Probes are outside the timed work and are
+cancelled along with the benchmark when the user starts dictating.
+
+Cache identity includes method revision, app version, CPU/threads, model files,
+fixture revision and GPU/card/driver/runtime identity. Old single-pass results
+cannot count as verified with this method. Matching verified same-version
+results are reused; each new app version measures again. CPU/GPU jobs remain
+sequential, release their worker allocations and restore the selected engine.
+Scheduled recognizer warm-up does not interrupt an active benchmark.
 
 Until measured, CPU displays **approximately 5–35×** and GPU **50–100×**. These
 are indicative reference spans, not universal hardware minima/maxima or caps.

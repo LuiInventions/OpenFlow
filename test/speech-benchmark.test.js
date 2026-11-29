@@ -4,7 +4,8 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs"), os = require("node:os"), path = require("node:path"), crypto = require("node:crypto");
 const { createSpeechBenchmark, median, validResult } = require("../src/speech-benchmark");
 const { decodeWavPcm16 } = require("../src/parakeet");
-const result = () => ({ samples: [10, 30, 60].map((durationSeconds, i) => ({ durationSeconds, elapsedMs: [1000, 2000, 10000][i], speedX: [10, 15, 6][i] })), speedX: 10 });
+const { result } = require("./helpers/speed-result.cjs");
+const { summarize } = require("../src/benchmark-statistics");
 function fixture(overrides = {}) {
   const userData = fs.mkdtempSync(path.join(os.tmpdir(), "openflow-speed-test-"));
   let hardware = "cpu-v1", busy = false, devices = { cpu: true, gpu: false };
@@ -20,6 +21,44 @@ test("median is taken over the three throughput ratios, not durations or an arit
   assert.equal(validResult({ ...result(), speedX: 31 / 3 }), false);
   assert.equal(validResult({ ...result(), samples: result().samples.slice(0, 2) }), false);
   assert.equal(validResult({ ...result(), samples: result().samples.map(s => ({ ...s, elapsedMs: 0 })) }), false);
+});
+
+test("stability compares repeated blocks for each length, not the three different lengths",()=>{
+  const stable=result();assert.equal(stable.stable,true);
+  assert.equal(validResult({...stable,method:undefined}),false,"old three-run measurements cannot be reused");
+  const drifting=result([1,1.3]);assert.equal(drifting.stable,false);assert.ok(drifting.blockChangePercent>5);
+  assert.equal(validResult(drifting),false,"an unfinished unstable two-block check is not a complete result");
+  assert.equal(result([.7,1,1]).stable,true,"two later consistent blocks can confirm warm-up recovery");
+  const noisy=result();for(const block of noisy.blocks)for(let i=0;i<block.samples.length;i++){
+    const sample=block.samples[i];sample.speedX*=([.8,.9,1,1.1,1.2])[Math.floor(i/3)];sample.elapsedMs=sample.durationSeconds*1000/sample.speedX;
+  }
+  assert.equal(summarize(noisy.blocks).stable,false,"matching medians with large within-block variation are provisional");
+  const outlier=result();outlier.blocks[0].samples[0].elapsedMs*=10;outlier.blocks[0].samples[0].speedX/=10;
+  assert.equal(summarize(outlier.blocks).speedX,10,"an isolated stall does not dominate the median");
+  assert.equal(summarize(outlier.blocks).stable,true);
+});
+
+test("startup schedules immediately without inspecting external system load",async()=>{
+  let started;const gate=new Promise(resolve=>started=resolve);
+  const f=fixture({run:async()=>{started();return result();}});
+  f.service.schedule();await gate;await f.service.dispose();
+});
+
+test("unstable results are provisional, retries are bounded, and real confirmed slowdowns are accepted",async()=>{
+  let count=0;
+  const f=fixture({unstableRetryMs:0,run:async()=>{count++;return result([.7,1,1.3]);}});
+  await f.service.tick();assert.equal(f.service.status().cpu.state,"provisional");assert.equal(f.service.status().cpu.estimated,true);
+  await f.service.tick();await f.service.tick();assert.equal(count,2);
+  f.hardware("new-hardware");await f.service.tick();assert.equal(count,3,"new hardware resets retry budget");
+  await f.service.dispose();
+  const g=fixture();await g.service.tick();await g.service.dispose();
+  const update=createSpeechBenchmark({...g.options,version:"new",run:async()=>result([.5,.5])});
+  assert.equal(update.status().cpu.previousSpeedX,10);
+  await update.tick();assert.equal(update.status().cpu.state,"measured");assert.equal(update.status().cpu.speedX,5);
+  await update.dispose();
+  const provisional=createSpeechBenchmark({...g.options,version:"later",run:async()=>result([.7,1,1.3])});
+  await provisional.tick();assert.equal(provisional.status().cpu.previousSpeedX,5,"unstable values preserve the last confirmed result");
+  assert.equal(provisional.status().cpu.state,"provisional");await provisional.dispose();
 });
 
 test("all bundled files contain exactly 10, 30 and 60 seconds of non-silent 16 kHz audio", () => {

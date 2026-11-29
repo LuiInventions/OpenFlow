@@ -2,6 +2,7 @@
 // Production scheduler + public settings IPC + renderer. No microphone/network.
 const {app,BrowserWindow}=require("electron");
 const fs=require("node:fs"),path=require("node:path"),Module=require("node:module"),assert=require("node:assert/strict");
+const {result:measuredResult}=require("../test/helpers/speed-result.cjs");
 const root=path.resolve(__dirname,".."),evidence=path.join(root,".cache/benchmark-verification");
 fs.mkdirSync(evidence,{recursive:true});
 app.setPath("userData",fs.mkdtempSync(path.join(evidence,"profile-")));
@@ -17,14 +18,16 @@ app.whenReady().then(async()=>{
    cachedApiKey="";apiKeyStatus={ready:()=>false,status:()=>({state:"missing"})};textCompletion={usable:()=>false};
    module.exports={actions,store,setWindow:win=>mainWindow=win,setBusy:value=>dictating=value,
     start:()=>{delete process.env.OPENFLOW_SMOKE;setupSpeedChecks();process.env.OPENFLOW_SMOKE="1";},
-    interrupt:()=>preemptSpeedCheck(),stop:()=>speedBenchmark.dispose()};`,filename);
+    interrupt:()=>preemptSpeedCheck(),stop:()=>speedBenchmark.dispose(),
+    syncEngine:()=>{delete process.env.OPENFLOW_SMOKE;syncSttEngine();process.env.OPENFLOW_SMOKE="1";}};`,filename);
   api=loaded.exports;
   const parakeet=require("../src/parakeet"),gpu=require("../src/gpu");
-  let installed=false,device="cpu",pending;
+  let installed=false,device="cpu",pending,backgroundStarts=0;
   const calls=[];
   gpu.status=()=>({available:true,installed,checked:true,device:{name:"Test GPU",build:"cuda11"}});
   gpu.detect=async()=>gpu.status();gpu.install=async()=>{installed=true;};
-  parakeet.getStatus=()=>({installed:true,state:"ready",device});
+  parakeet.getStatus=()=>({installed:true,state:"ready",device,benchmarking:Boolean(pending)});
+  parakeet.startBackground=async()=>{backgroundStarts++;};
   parakeet.isModelInstalled=()=>true;parakeet.speedIdentity=target=>`${target}-fixed-hardware`;
   parakeet.switchDevice=async target=>{device=target;};
   parakeet.measureSpeed=target=>new Promise((resolve,reject)=>{calls.push(target);pending={target,resolve,reject};});
@@ -34,16 +37,17 @@ app.whenReady().then(async()=>{
   const js=code=>win.webContents.executeJavaScript(code);
   const until=async(code,seconds=25)=>{for(let n=0;n<seconds*50;n++){if(await js(code))return;await pause(20);}throw new Error(`Timed out: ${code}`);};
   await until("Boolean(state.desk)");
-  api.start();
   await js("state.view='settings';state.sttInfoParakeet=true;state.sttInfoOpenai=true;load()");
   assert.match(await js("document.querySelector('[data-processing-speeds]').textContent"),/CPU.*5–35×.*GPU.*50–100×/);
   assert.match(await js("document.querySelector('[data-stt-select=parakeet] .engine-info-view').textContent"),/95%.*WER.*5,1%/);
   assert.match(await js("document.querySelector('[data-stt-select=openai] .engine-info-view').textContent"),/96%.*WER.*3,6%/);
   assert.deepEqual(await js("(()=>{const bar=document.querySelector('[data-stt-select=parakeet] .engine-metric-row:last-child .engine-bar-fill');return {range:bar.classList.contains('is-range'),width:bar.style.width,start:bar.style.marginLeft};})()"),{range:true,width:"30%",start:"5%"});
   await js("document.querySelector('#api-key').value='unsaved-benchmark-input';true");
+  api.start();
   // The actual startup timer fires without dictation or a manual measurement action.
   await until("state.desk.settings.parakeet.speeds?.cpu?.state==='measuring'");
   assert.deepEqual(calls,["cpu"]);
+  api.syncEngine();assert.equal(backgroundStarts,0,"scheduled engine warm-up must not cancel the immediate benchmark");
   assert.match(await js("document.querySelector('[data-processing-speeds]').textContent"),/Measuring/);
   api.setBusy(true);api.interrupt();
   await until("state.desk.settings.parakeet.speeds?.cpu?.state==='pending'");
@@ -52,14 +56,21 @@ app.whenReady().then(async()=>{
   await until("state.desk.settings.parakeet.speeds?.cpu?.state==='measuring'");
   const complete=()=>{
    const factor=pending.target==="gpu"?10:1;
-   const samples=[10,30,60].map((durationSeconds,i)=>({durationSeconds,elapsedMs:[1000,2000,10000][i]/factor,speedX:[10,15,6][i]*factor}));
-   const finish=pending.resolve;pending=null;finish({samples,speedX:10*factor});
+   const finish=pending.resolve;pending=null;finish(measuredResult([factor,factor]));
   };
   complete();await until("state.desk.settings.parakeet.speeds?.cpu?.state==='measured'");
   assert.match(await js("document.querySelector('[data-processing-speeds]').textContent"),/CPU.*10,0×.*GPU.*50–100×/);
   assert.match(await js("document.querySelector('[data-stt-select=parakeet] .engine-info-view').textContent"),/10,0×/);
   assert.equal(await js("document.querySelector('[data-stt-select=parakeet] .engine-metric-row:last-child .engine-bar-fill').style.width"),"10%");
   assert.equal(await js("document.querySelector('#api-key').value"),"unsaved-benchmark-input");
+  await js("window.__verifiedModel=state.desk.settings.parakeet;paintModelProgress({...__verifiedModel,speeds:{...__verifiedModel.speeds,cpu:{state:'provisional',estimated:true,speedX:20,previousSpeedX:10}}})");
+  assert.match(await js("document.querySelector('[data-processing-speeds]').textContent"),/CPU.*10,0×/);
+  assert.doesNotMatch(await js("document.querySelector('[data-stt-select=parakeet] .engine-info-view').textContent"),/20,0×/);
+  assert.match(await js("document.querySelector('[data-stt-select=parakeet] .engine-metric-row:last-child strong').title"),/Previous verified/);
+  await js("paintModelProgress({...__verifiedModel,speeds:{...__verifiedModel.speeds,cpu:{state:'provisional',estimated:true,speedX:12}}})");
+  assert.match(await js("document.querySelector('[data-processing-speeds]').textContent"),/CPU.*≈12,0×/);
+  assert.match(await js("document.querySelector('[data-stt-select=parakeet] .engine-metric-row:last-child strong').title"),/Provisional/);
+  await js("paintModelProgress(__verifiedModel);delete window.__verifiedModel");
   await api.actions["parakeet.device.switch"]({device:"gpu",confirmed:true,install:true});
   await js("load()");await until("state.desk.settings.parakeet.speeds?.gpu?.state==='measuring'");
   complete();await until("state.desk.settings.parakeet.speeds?.gpu?.state==='measured'");

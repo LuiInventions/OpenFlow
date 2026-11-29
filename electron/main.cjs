@@ -283,7 +283,7 @@ function needsOnboarding() {
 function syncSttEngine() {
   if (!store || process.env.OPENFLOW_SMOKE === "1") return;
   const settings = store.getSettings();
-  if (deviceOperation) return;
+  if (deviceOperation || parakeet.getStatus(app.getPath("userData")).benchmarking) return;
   if (settings.sttEngine === "openai") {
     parakeet.stopBackground();
   } else if (parakeet.getStatus(app.getPath("userData")).installed) {
@@ -676,7 +676,7 @@ function beginModelDownload() {
       // A finished download selects the offline model.
       if (store) store.updateSettings({ sttEngine: "parakeet" });
       syncSttEngine();
-      speedBenchmark?.schedule(1000);
+      speedBenchmark?.schedule(0);
       applyFloatingBubbleState();
       refreshDesk();
     }).catch(() => { refreshDesk(); });
@@ -1530,7 +1530,7 @@ const actions = {
       store.updateSettings({ parakeetDevice: payload.device });
       if (store.getSettings().sttEngine === "openai") await parakeet.stopBackground();
       return { settings: publicSettings() };
-    } finally { deviceOperation = false; deliver(); speedBenchmark?.schedule(1000); }
+    } finally { deviceOperation = false; deliver(); speedBenchmark?.schedule(0); }
   },
   "parakeet.gpu.cancel": () => { gpu.cancel(); return { ok: true }; },
   "settings.verifyKey": async () => {

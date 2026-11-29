@@ -7,7 +7,8 @@ const { downloadFile } = require("./model-download");
 const { createHost } = require("./parakeet-host");
 const { performance } = require("node:perf_hooks");
 const { createHash } = require("node:crypto");
-const { median } = require("./speech-benchmark");
+const { METHOD, REPEATS, MAX_BLOCKS, summarize } = require("./benchmark-statistics");
+const { cpuTimes, cpuUsage, gpuTelemetry } = require("./benchmark-telemetry");
 const gpu = require("./gpu");
 const cpuInfo = os.cpus() || [];
 
@@ -80,6 +81,7 @@ function speedIdentity(target, userDataPath) {
     gpu: target === "gpu" ? { uuid: card?.uuid, name: card?.name, driver: card?.driver, build: card?.build } : undefined,
     files: files.map(file => { const stat = fs.statSync(path.join(dir, file.name)); return [file.name, stat.size, stat.mtimeMs]; }),
     fixture: require("./benchmark-audio/manifest.json").revision,
+    method: METHOD, runtime: require("../package.json").dependencies["sherpa-onnx-node"],
   };
 }
 
@@ -103,26 +105,54 @@ function measureSpeed(target, userDataPath) {
       job.controller.signal.throwIfAborted();
       if (target === "cpu" ? !isModelInstalled(userDataPath) : !gpu.status(userDataPath).available || !gpu.status(userDataPath).installed) throw new Error("Model is not installed");
       const card = gpu.status(userDataPath).device;
-      job.host = createHost(modelConfig(target, userDataPath), target === "gpu" ? path.join(gpu.nativeDir(userDataPath, card.build), "sherpa-onnx.node") : undefined, card?.uuid || card?.index, { background: true });
+      job.host = createHost(modelConfig(target, userDataPath), target === "gpu" ? path.join(gpu.nativeDir(userDataPath, card.build), "sherpa-onnx.node") : undefined, card?.uuid || card?.index);
       await job.host.ready();
       const fixtures = require("./benchmark-audio/manifest.json");
-      const warmup = decodeWavPcm16(fs.readFileSync(path.join(__dirname, "benchmark-audio", fixtures.files[0].name)));
-      job.controller.signal.throwIfAborted();
-      await job.host.transcribe(warmup.samples, warmup.sampleRate);
-      const samples = [];
-      for (const fixture of fixtures.files) {
-        job.controller.signal.throwIfAborted();
+      // Decode and verify once, outside all timed work. Warm each actual shape.
+      const audios = fixtures.files.map(fixture => {
         const bytes = fs.readFileSync(path.join(__dirname, "benchmark-audio", fixture.name));
         if (createHash("sha256").update(bytes).digest("hex") !== fixture.sha256) throw new Error("Invalid speed-check audio");
         const audio = decodeWavPcm16(bytes);
         if (audio.sampleRate !== 16000 || audio.samples.length !== fixture.durationSeconds * 16000) throw new Error("Invalid speed-check duration");
-        const start = performance.now();
+        return { ...audio, durationSeconds: fixture.durationSeconds };
+      });
+      for (const audio of audios) {
+        job.controller.signal.throwIfAborted();
         await job.host.transcribe(audio.samples, audio.sampleRate);
-        const elapsedMs = performance.now() - start;
-        samples.push({ durationSeconds: fixture.durationSeconds, elapsedMs, speedX: fixture.durationSeconds * 1000 / elapsedMs });
       }
-      job.controller.signal.throwIfAborted();
-      return { samples, speedX: median(samples.map(sample => sample.speedX)) };
+      for (const audio of audios) {
+        audio.iterations = 1;
+        if (target === "gpu") {
+          job.controller.signal.throwIfAborted();
+          const pilot = await job.host.measure(audio.samples, audio.sampleRate);
+          if (!Number.isFinite(pilot.elapsedMs) || pilot.elapsedMs <= 0) throw new Error("Invalid warm-up timing");
+          // Fast GPU calls otherwise last only ~100 ms. Average native repeats
+          // over ~2 seconds to reduce short scheduling/timing fluctuations.
+          audio.iterations = Math.max(1, Math.min(32, Math.ceil(2000 / pilot.elapsedMs)));
+        }
+      }
+      const blocks = [];
+      for (let block = 0; block < MAX_BLOCKS; block++) {
+        const beforeGpu = target === "gpu" ? await gpuTelemetry(card, job.controller.signal) : null;
+        const beforeCpu = cpuTimes();
+        const samples = [];
+        for (let repeat = 0; repeat < REPEATS; repeat++) for (let i = 0; i < audios.length; i++) {
+          job.controller.signal.throwIfAborted();
+          // Rotate lengths; no duration is always measured first or last.
+          const audio = audios[(i + repeat + block) % audios.length];
+          const start = performance.now();
+          const { elapsedMs, cpuMs } = await job.host.measure(audio.samples, audio.sampleRate, audio.iterations);
+          const roundTripMs = performance.now() - start;
+          if (!Number.isFinite(elapsedMs) || elapsedMs <= 0) throw new Error("Invalid worker timing");
+          samples.push({ durationSeconds: audio.durationSeconds, elapsedMs, cpuMs, iterations: audio.iterations, roundTripMs, speedX: audio.durationSeconds * 1000 / elapsedMs });
+        }
+        const afterCpu = cpuTimes();
+        const afterGpu = target === "gpu" ? await gpuTelemetry(card, job.controller.signal) : null;
+        job.controller.signal.throwIfAborted();
+        blocks.push({ samples, telemetry: { recordedAt: new Date().toISOString(), cpuUsagePercent: cpuUsage(beforeCpu, afterCpu), gpuBefore: beforeGpu, gpuAfter: afterGpu } });
+        const result = summarize(blocks);
+        if (result.stable || blocks.length === MAX_BLOCKS) return result;
+      }
     } finally {
       await job.host?.stop();
       if (benchmarkJob === job) benchmarkJob = null;

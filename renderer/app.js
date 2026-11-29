@@ -708,11 +708,13 @@ function referenceAccuracyRows(engine) {
 function parakeetSpeed(model, device) {
   const result = model.speeds?.[device];
   if (result?.state === "measured" && result.estimated === false && Number.isFinite(result.speedX) && result.speedX > 0) {
-    return { label: speedLabel(result.speedX), bar: speedBarPercent(result.speedX), hint: "Measured on this PC: median of audio duration / processing time for the bundled 10, 30 and 60 second speech files. Model loading and warm-up excluded. Speed bars share a 100× real-time scale; higher values fill the bar." };
+    return { label: speedLabel(result.speedX), bar: speedBarPercent(result.speedX), hint: "Verified on this PC: median of the medians for 10, 30 and 60 second speech files, with at least ten measurements per length across two consistent blocks. Timed inside the speech worker; loading and warm-up excluded. Speed bars use a 100× real-time scale." };
   }
-  if (result?.state === "measuring") return { label: "Measuring…", bar: 0, hint: "Automatic local speed check in progress. Your recordings take priority." };
+  if (Number.isFinite(result?.previousSpeedX) && result.previousSpeedX > 0) return { label: speedLabel(result.previousSpeedX), bar: speedBarPercent(result.previousSpeedX), hint: "Previous verified speed. A new measurement has not yet been verified; inconsistent results do not replace this value. Real performance changes are shown once confirmed by repeated measurements." };
+  if (result?.state === "provisional" && Number.isFinite(result.speedX) && result.speedX > 0) return { label: `≈${speedLabel(result.speedX)}`, bar: speedBarPercent(result.speedX), hint: "Provisional: repeated measurements varied by more than the 5% stability target. Automatic rechecks are limited to two attempts per app session. This is not yet a verified speed." };
+  if (result?.state === "measuring") return { label: "Measuring…", bar: 0, hint: "Repeated automatic speed check in progress; this can take a few minutes. Your recordings take priority." };
   const range = PARAKEET_SPEED_RANGES[device];
-  return { label: `≈${range[0]}–${range[1]}×`, bar: range.map(speedBarPercent), hint: "Indicative reference range, not hardware limits. Actual speed can be outside this range. The shaded bar marks this range on a 100× real-time scale. An automatic local check replaces it once the model is installed and OpenFlow is idle." };
+  return { label: `≈${range[0]}–${range[1]}×`, bar: range.map(speedBarPercent), hint: "Indicative reference range, not hardware limits. Actual speed can be outside this range. The shaded bar marks this range on a 100× real-time scale. An automatic local check starts once the model is installed, without waiting for low system load." };
 }
 
 function parakeetMetricsHtml(model) {
