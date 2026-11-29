@@ -9,8 +9,9 @@ function createApiKeyStatus({ readKey, fetchImpl = fetch, onChange = () => {}, r
   let state = { state: "missing", message: "" };
   let pending = null;
   let pendingId = "";
+  let saveId = 0;
   const identify = key => key ? crypto.createHash("sha256").update(key).digest("hex") : "";
-  function publish(next) { state = next; onChange(); }
+  function publish(next) { state = next; onChange({ ...next }); }
   function status() {
     if (identify(readKey()) !== fingerprint) return { state: readKey() ? "unchecked" : "missing", message: "" };
     return { ...state };
@@ -81,7 +82,26 @@ function createApiKeyStatus({ readKey, fetchImpl = fetch, onChange = () => {}, r
     pendingId = id;
     try { return await work; } finally { if (pending === work) pending = null; }
   }
-  return { status, ready, validate, reject };
+  // A draft stays in memory until OpenAI has accepted it. A newer save/removal
+  // supersedes an in-flight check, so a late response cannot restore a key.
+  async function save(key, writeKey) {
+    const requestId = ++saveId;
+    if (!key) {
+      writeKey("");
+      fingerprint = "";
+      publish({ state: "missing", message: "" });
+      return status();
+    }
+    const candidate = createApiKeyStatus({ readKey: () => key, fetchImpl, retryDelay });
+    const checked = await candidate.validate();
+    if (requestId !== saveId) return { state: "superseded", message: "A newer key change replaced this check." };
+    if (checked.state !== "valid") return checked;
+    writeKey(key);
+    fingerprint = identify(key);
+    publish({ state: "valid", message: "" });
+    return status();
+  }
+  return { status, ready, validate, reject, save };
 }
 
 module.exports = { createApiKeyStatus };

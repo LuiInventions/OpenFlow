@@ -297,9 +297,12 @@ async function saveApiKey() {
   state.apiKeyBusy = "saving"; state.apiKeyError = "";
   updateApiKeyControls();
   try {
-    await window.openflow.dispatch("settings.save", { apiKey: value, onboardingDone: true });
-    key.value = "";
-    state.askKey = false;
+    const result = await window.openflow.dispatch("settings.save", { apiKey: value, onboardingDone: true });
+    if (result.keyError) state.apiKeyError = result.keyError;
+    else {
+      key.value = "";
+      state.askKey = false;
+    }
   } catch {
     state.apiKeyError = "The key could not be saved. Please try again.";
   } finally {
@@ -787,7 +790,7 @@ function paintModelProgress(model) {
 }
 
 function openaiCardHtml(sttEngine) {
-  const disabled = !state.desk?.settings?.hasKey;
+  const disabled = !state.desk?.settings?.hasWorkingKey;
   const isChecked = !disabled && sttEngine === "openai";
   const isPinned = Boolean(state.sttInfoOpenai);
   return `<div role="radio" tabindex="${disabled ? "-1" : "0"}" aria-disabled="${disabled}"${disabled ? ' inert title="Save an API key to use gpt-transcribe."' : ""} class="engine-option${isPinned ? " is-pinned" : ""}" data-stt-select="openai" aria-checked="${isChecked ? "true" : "false"}"><div class="engine-normal-view"><div class="engine-head"><strong>gpt-transcribe</strong><div class="engine-actions">${selectedCheckHtml(isChecked)}<button type="button" class="engine-info-btn" data-stt-info="openai" title="Model details" aria-label="Model details">${sttInfoIcon(false)}</button></div></div><p>Uses OpenAI gpt-transcribe with your personal API key.</p>${engineLanguageHtml()}</div><div class="engine-info-view"><div class="engine-info-head"><div class="engine-info-meta"><strong class="engine-info-title">gpt-transcribe</strong><span class="engine-info-tagline">Automatic AI error correction</span></div><div class="engine-actions">${selectedCheckHtml(isChecked)}<button type="button" class="engine-info-btn active" data-stt-info="openai" title="Close details" aria-label="Close details">${sttInfoIcon(true)}</button></div></div>${engineMetricsHtml([...referenceAccuracyRows("openai"), ["Speed (API ref.)", speedLabel(TRANSCRIBE_SPEED), speedBarPercent(TRANSCRIBE_SPEED), "API reference; actual speed depends on the service and connection."]])}</div></div>`;
@@ -1437,7 +1440,8 @@ async function saveOnboardingKey() {
     const firstSetup = !state.desk?.settings?.onboardingDone;
     const patch = firstSetup ? { apiKey: value, noteImproveEnabled: false, dictationCleanupEnabled: false } : { apiKey: value };
     const result = await window.openflow.dispatch("settings.save", patch);
-    if (result.settings.hasWorkingKey) {
+    if (result.keyError) state.onboardingError = result.keyError;
+    if (!result.keyError && result.settings.hasWorkingKey) {
       state.onboardingKey = "";
     }
   } catch {

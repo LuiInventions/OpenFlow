@@ -4,6 +4,50 @@ const {createApiKeyStatus} = require('../src/api-key-status');
 const {createTextCompletion} = require('../src/text-completion');
 const reply = (status=200) => ({ok:status===200,status,json:async()=>({choices:[{message:{content:'OK'}}]})});
 
+test('draft keys are persisted only after successful verification', async () => {
+ for (const response of [401,403,404,429,500,200]) {
+  let key='', writes=0, finish;
+  const gate=createApiKeyStatus({readKey:()=>key,retryDelay:0,fetchImpl:async()=>{
+   if(response===200)await new Promise(resolve=>finish=resolve);
+   return reply(response);
+  }});
+  const saving=gate.save('draft-secret',value=>{key=value;writes++;});
+  assert.equal(key,'');assert.equal(gate.ready(),false);
+  if(response===200)finish();
+  const result=await saving;
+  assert.equal(writes,response===200?1:0);
+  assert.equal(key,response===200?'draft-secret':'');
+  assert.equal(gate.ready(),response===200);
+  assert.equal(result.state,response===200?'valid':response===429||response===500?'unavailable':'invalid');
+ }
+});
+
+test('failed replacements retain the previous key and persistence failures never enable a draft', async () => {
+ let key='original', response=200;
+ const gate=createApiKeyStatus({readKey:()=>key,fetchImpl:async()=>reply(response)});
+ await gate.validate();response=401;
+ await gate.save('rejected',()=>assert.fail('Rejected draft was written'));
+ assert.equal(key,'original');assert.equal(gate.ready(),true);
+ response=200;
+ await assert.rejects(gate.save('replacement',()=>{throw Error('disk failure')}),/disk failure/);
+ assert.equal(key,'original');assert.equal(gate.ready(),true);
+});
+
+test('removal and newer saves supersede pending verification', async () => {
+ let key='', finish;
+ const gate=createApiKeyStatus({readKey:()=>key,fetchImpl:async(_url,init)=>{
+  if(init.headers.Authorization==='Bearer old')await new Promise(resolve=>finish=resolve);
+  return reply();
+ }});
+ const write=value=>key=value;
+ const old=gate.save('old',write);
+ await gate.save('',write);finish();
+ assert.equal((await old).state,'superseded');assert.equal(key,'');assert.equal(gate.ready(),false);
+ const other=gate.save('old',write);
+ await gate.save('new',write);finish();
+ assert.equal((await other).state,'superseded');assert.equal(key,'new');assert.equal(gate.ready(),true);
+});
+
 test('key verification proves model completion, deduplicates and caches without disclosing the key',async()=>{
  let calls=0;
  const gate=createApiKeyStatus({readKey:()=> 'private-test-key',fetchImpl:async(url,init)=>{

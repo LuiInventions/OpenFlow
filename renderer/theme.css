@@ -100,7 +100,7 @@
 :root[data-theme="dark"] .gpu-switch-row .switch-btn[data-gpu-toggle] { background: #f0f2ec; border-color: #c3c7be; }
 :root[data-theme="dark"] .gpu-switch-row .switch-btn[data-gpu-toggle] .switch-thumb { background: #1b1d19; }
 
-/* Black dropdowns in Light mode; white dropdowns in Dark mode. */
+/* Black settings dropdowns with readable options in both themes. */
 :root[data-theme="light"] .settings-select-trigger,
 :root[data-theme="light"] .settings-select-trigger:hover,
 :root[data-theme="light"] .settings-select-trigger[aria-expanded="true"] { background: #000; color: #fff; }
@@ -110,8 +110,8 @@
 :root[data-theme="light"] .settings-select-menu [role="option"].is-highlighted { background: #252525; }
 :root[data-theme="dark"] .settings-select-trigger,
 :root[data-theme="dark"] .settings-select-trigger:hover,
-:root[data-theme="dark"] .settings-select-trigger[aria-expanded="true"] { background: #f0f2ec; color: #1b1d19; }
-:root[data-theme="dark"] .settings-select-trigger > svg { color: #1b1d19; }
-:root[data-theme="dark"] .settings-select-menu { background: #f0f2ec; color: #1b1d19; border-color: #c3c7be; }
+:root[data-theme="dark"] .settings-select-trigger[aria-expanded="true"] { background: #000; color: #fff; }
+:root[data-theme="dark"] .settings-select-trigger > svg { color: #fff; }
+:root[data-theme="dark"] .settings-select-menu { background: #000; color: #fff; border-color: #303030; }
 :root[data-theme="dark"] .settings-select-menu [role="option"]:hover,
-:root[data-theme="dark"] .settings-select-menu [role="option"].is-highlighted { background: #dfe3d9; }
+:root[data-theme="dark"] .settings-select-menu [role="option"].is-highlighted { background: #252525; }

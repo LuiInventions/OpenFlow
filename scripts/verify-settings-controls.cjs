@@ -48,8 +48,10 @@ app.whenReady().then(async()=>{
         results.push({width,theme,layout:true});
         await win.webContents.executeJavaScript(`document.querySelector('#improvement-model').scrollIntoView({block:'center'});new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))`);
         await win.webContents.executeJavaScript(`document.querySelector('#improvement-model').click()`);
-        const popup=await win.webContents.executeJavaScript(`(()=>{const el=document.querySelector('.settings-select-menu'),r=el.getBoundingClientRect();return {role:el.getAttribute('role'),options:el.querySelectorAll('[role=option]').length,inside:r.left>=0&&r.right<=innerWidth&&r.top>=0&&r.bottom<=innerHeight};})()`);
+        const popup=await win.webContents.executeJavaScript(`(()=>{const el=document.querySelector('.settings-select-menu'),r=el.getBoundingClientRect(),css=getComputedStyle(el);return {background:css.backgroundColor,color:css.color,trigger:getComputedStyle(document.querySelector('#improvement-model')).backgroundColor,role:el.getAttribute('role'),options:el.querySelectorAll('[role=option]').length,inside:r.left>=0&&r.right<=innerWidth&&r.top>=0&&r.bottom<=innerHeight};})()`);
         assert.equal(popup.role,"listbox");assert.equal(popup.options,3);assert.equal(popup.inside,true);
+        assert.equal(popup.background,"rgb(0, 0, 0)");assert.equal(popup.color,"rgb(255, 255, 255)");assert.equal(popup.trigger,"rgb(0, 0, 0)");
+        await win.webContents.executeJavaScript(`new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))`);
         fs.writeFileSync(path.join(cache,`settings-model-menu-${theme}-${width}.png`),(await win.webContents.capturePage()).toPNG());
         await win.webContents.executeJavaScript(`document.querySelector('#improvement-model').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}))`);
         assert.equal(await win.webContents.executeJavaScript(`document.querySelector('.settings-select-menu')===null`),true);
@@ -82,6 +84,7 @@ app.whenReady().then(async()=>{
     win.setContentSize(820,540);
     await win.webContents.executeJavaScript(`document.documentElement.dataset.theme='dark';document.querySelector('#input-device').scrollIntoView({block:'center'});new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))`);
     await win.webContents.executeJavaScript(`document.querySelector('#input-device').click();new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))`);
+    assert.equal(await win.webContents.executeJavaScript(`getComputedStyle(document.querySelector('.settings-select-menu')).backgroundColor`),"rgb(0, 0, 0)");
     fs.writeFileSync(path.join(cache,'settings-input-menu-dark.png'),(await win.webContents.capturePage()).toPNG());
     console.log(JSON.stringify({verified:true,results,keyboardAndMouse:true,hotplug:true,settingsPayloads:true}));app.exit(0);
   }catch(error){console.error(error);app.exit(1);}

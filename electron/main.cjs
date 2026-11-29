@@ -827,7 +827,11 @@ function writeKey(value) {
 function ensureApiKeyStatus() {
   if (!apiKeyStatus) apiKeyStatus = createApiKeyStatus({
     readKey, fetchImpl: apiFetch,
-    onChange() { if (store) { refreshDesk(); applyFloatingBubbleState(); } },
+    onChange(next) {
+      // Also remove rejected keys left by older versions or revoked later.
+      if (next.state === "invalid") writeKey("");
+      if (store) { refreshDesk(); applyFloatingBubbleState(); }
+    },
   });
   return apiKeyStatus;
 }
@@ -1543,13 +1547,15 @@ const actions = {
     const keyWasReady = ensureApiKeyStatus().ready();
     if (payload && Object.prototype.hasOwnProperty.call(payload, "apiKey")) {
       if (dictationCleanup) dictationCleanup.cancel();
-      writeKey(String(payload.apiKey || "").trim());
-      await ensureApiKeyStatus().validate(true);
+      const checked = await ensureApiKeyStatus().save(String(payload.apiKey || "").trim(), writeKey);
+      if (!["valid", "missing"].includes(checked.state)) {
+        return { settings: publicSettings(), keyError: checked.message.replaceAll("the saved key", "the key") };
+      }
     }
     const patch = { noteImproveProvider: "openai", provider: "openai", sttModel: "", ttsModel: "", ttsVoice: "", textModel: "" };
     if (payload && Object.prototype.hasOwnProperty.call(payload, "noteImproveModel")) patch.noteImproveModel = normalizeOpenAIModel(payload.noteImproveModel);
     if (payload && (payload.sttEngine === "parakeet" || payload.sttEngine === "openai")) {
-      if (payload.sttEngine === "openai" && !readKey()) throw new Error("Save an API key before selecting gpt-transcribe.");
+      if (payload.sttEngine === "openai" && !ensureApiKeyStatus().ready()) throw new Error("Save a valid API key before selecting gpt-transcribe.");
       patch.sttEngine = payload.sttEngine;
     }
     const validShortcuts = ["ctrl+win", "ctrl+space", "ctrl+alt", "custom"];
