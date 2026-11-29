@@ -54,7 +54,7 @@ app.whenReady().then(async () => {
         fs.writeFileSync(path.join(root, ".cache", `settings-${theme}-${width}.png`), (await win.webContents.capturePage()).toPNG());
       }
     }
-    await win.webContents.executeJavaScript(`document.documentElement.dataset.theme='dark'; state.sttInfoParakeet=true; state.sttInfoOpenai=true; document.querySelector('#view').innerHTML=settingsHtml(); document.querySelector('#view').scrollIntoView(); new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))`);
+    await win.webContents.executeJavaScript(`document.documentElement.dataset.theme='dark'; state.sttInfoParakeet=true;  document.querySelector('#view').innerHTML=settingsHtml(); document.querySelector('#view').scrollIntoView(); new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))`);
     fs.writeFileSync(path.join(root,".cache","ai-info-dark.png"),(await win.webContents.capturePage()).toPNG());
     console.log(JSON.stringify({verified:true,results})); app.exit(0);
   } catch (error) { console.error(error); app.exit(1); }

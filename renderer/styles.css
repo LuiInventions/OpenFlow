@@ -980,15 +980,15 @@ h1 {
 }
 
 /* Normal and detail views share a content-sized card, including wrapped text. */
-.engine-option:has(.engine-info-btn:hover),
+.engine-option:not(.gpt-engine-card):has(.engine-info-btn:hover),
 .engine-option.is-pinned { min-height: 112px; }
 
-.engine-option:has(.engine-info-btn:hover) .engine-normal-view,
+.engine-option:not(.gpt-engine-card):has(.engine-info-btn:hover) .engine-normal-view,
 .engine-option.is-pinned .engine-normal-view {
   display: none;
 }
 
-.engine-option:has(.engine-info-btn:hover) .engine-info-view,
+.engine-option:not(.gpt-engine-card):has(.engine-info-btn:hover) .engine-info-view,
 .engine-option.is-pinned .engine-info-view {
   display: flex;
 }
@@ -998,12 +998,21 @@ h1 {
 }
 
 .engine-option[aria-disabled="true"] {
-  opacity: .4;
-  filter: grayscale(1);
   cursor: default;
   pointer-events: none;
 }
+.engine-option[aria-disabled="true"] > .engine-normal-view,
+.engine-option[aria-disabled="true"] > .engine-info-view { opacity: .4; filter: grayscale(1); }
 .engine-option[aria-disabled="true"] .engine-info-btn { pointer-events: auto; cursor: pointer; }
+.gpt-engine-card { position: relative; display: grid; grid-template-columns: minmax(0, 1fr); min-height: 112px; }
+.gpt-engine-card > .gpt-info-toggle { position: absolute; top: 12px; right: 12px; z-index: 1; }
+.gpt-engine-card .engine-head, .gpt-engine-card .engine-info-head { padding-right: 26px; }
+.gpt-engine-card > .engine-normal-view, .gpt-engine-card > .engine-info-view { grid-area: 1 / 1; }
+.gpt-engine-card > .engine-info-view { display: flex; visibility: hidden; }
+.gpt-engine-card:has(.gpt-info-toggle:hover) > .engine-normal-view,
+.gpt-engine-card:has(.gpt-info-toggle:focus-visible) > .engine-normal-view { visibility: hidden; }
+.gpt-engine-card:has(.gpt-info-toggle:hover) > .engine-info-view,
+.gpt-engine-card:has(.gpt-info-toggle:focus-visible) > .engine-info-view { visibility: visible; }
 
 .engine-option[aria-checked="true"] {
   background: var(--surface);
@@ -2499,8 +2508,8 @@ body:has(#gpu-modal:not([hidden])) main { overflow-y: hidden; }
 .processing-speeds { display: flex; flex-wrap: nowrap; align-items: center; gap: 8px; margin-top: 5px; font-size: 11px; line-height: 1.4; }
 .processing-speed { display: inline-flex; align-items: baseline; gap: 5px; color: var(--muted); }
 .processing-speed + .processing-speed { padding-left: 10px; border-left: 1px solid var(--line); }
-.processing-speed strong { font-weight: 600; font-variant-numeric: tabular-nums; }
-.processing-speed.is-selected strong { color: var(--fg); }
+.processing-speed strong { color: var(--fg); font-size: 11px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.processing-speed strong span { font: inherit; color: inherit; }
 .processing-speeds .processing-speed-label { font-size: 10.5px; font-weight: 500; white-space: nowrap; }
 .speed-measuring { white-space: nowrap; }
 .speed-measuring-dots { display: inline-flex; margin-left: 1px; }

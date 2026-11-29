@@ -38,6 +38,11 @@ app.whenReady().then(async()=>{
   await win.webContents.debugger.sendCommand("Emulation.setEmulatedMedia",{features:[{name:"prefers-reduced-motion",value:"no-preference"}]});
   const js=code=>win.webContents.executeJavaScript(code);
   const until=async(code,seconds=25)=>{for(let n=0;n<seconds*50;n++){if(await js(code))return;await pause(20);}throw new Error(`Timed out: ${code}`);};
+  const checkSpeedTypography=async()=>{
+   const values=await js(`(()=>{const style=el=>{const css=getComputedStyle(el);return {weight:css.fontWeight,size:css.fontSize,family:css.fontFamily,color:css.color,line:css.lineHeight,spacing:css.letterSpacing};};return [...document.querySelectorAll('[data-processing-speeds] .processing-speed strong')].map(el=>({value:style(el),nested:[...el.querySelectorAll('span')].map(style)}));})()`);
+   assert.equal(values.length,2);assert.deepEqual(values[0].value,values[1].value);assert.equal(values[0].value.weight,"700");
+   for(const value of values)for(const nested of value.nested)assert.deepEqual(nested,value.value);
+  };
   const checkDots=async()=>{
    const dots=await js(`(()=>{const group=document.querySelector('[data-processing-speeds] .speed-measuring-dots'),dots=[...group.children];return {count:dots.length,hidden:group.getAttribute('aria-hidden'),names:dots.map(dot=>getComputedStyle(dot).animationName),delays:dots.map(dot=>getComputedStyle(dot).animationDelay)};})()`);
    assert.equal(dots.count,3);assert.equal(dots.hidden,"true");assert.deepEqual(dots.names,Array(3).fill("speed-dot-bob"));assert.deepEqual(dots.delays,["0s","0.14s","0.28s"]);
@@ -45,7 +50,7 @@ app.whenReady().then(async()=>{
    assert.ok(lift>1.5&&lift<=2.1,`Subtle two-pixel dot lift: ${lift}`);
   };
   await until("Boolean(state.desk)");
-  await js("state.view='settings';state.sttInfoParakeet=true;state.sttInfoOpenai=true;load()");
+  await js("state.view='settings';state.sttInfoParakeet=true;load()");
   assert.match(await js("document.querySelector('[data-processing-speeds]').textContent"),/CPU.*5–35×.*GPU.*50–100×/);
   assert.match(await js("document.querySelector('[data-stt-select=parakeet] .engine-info-view').textContent"),/95%.*WER.*5,1%/);
   assert.match(await js("document.querySelector('[data-stt-select=openai] .engine-info-view').textContent"),/96%.*WER.*3,6%/);
@@ -58,6 +63,7 @@ app.whenReady().then(async()=>{
   api.syncEngine();assert.equal(backgroundStarts,0,"scheduled engine warm-up must not cancel the immediate benchmark");
   assert.match(await js("document.querySelector('[data-processing-speeds]').textContent"),/Measuring/);
   await checkDots();
+  await checkSpeedTypography();
   await js("new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))");
   fs.writeFileSync(path.join(evidence,"measuring-cpu.png"),(await win.webContents.capturePage()).toPNG());
   api.setBusy(true);api.interrupt();
@@ -77,6 +83,7 @@ app.whenReady().then(async()=>{
   await js("window.__measuringModel=state.desk.settings.parakeet;paintModelProgress({...__measuringModel,speeds:{cpu:{state:'measuring',previousSpeedX:10},gpu:{state:'measuring',previousSpeedX:100}}})");
   win.setContentSize(720,900);
   assert.equal(await js("document.querySelectorAll('[data-processing-speeds] .speed-measuring-dots').length"),2,"Show current measurement even when an older speed exists");
+  await checkSpeedTypography();
   assert.equal(await js("(()=>{const row=document.querySelector('[data-processing-speeds]');return row.scrollWidth<=row.clientWidth+1;})()"),true);
   assert.equal(await js("(()=>{const card=document.querySelector('.models-settings-card'),r=card.getBoundingClientRect();return card.scrollWidth<=card.clientWidth+1&&[...card.querySelectorAll('.mode-toggle-card,.engine-option')].every(el=>el.getBoundingClientRect().right<=r.right);})()"),true,"Measuring labels must not widen the settings card");
   await js("new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))");
@@ -93,6 +100,7 @@ app.whenReady().then(async()=>{
   await api.actions["parakeet.device.switch"]({device:"gpu",confirmed:true,install:true});
   await js("load()");await until("state.desk.settings.parakeet.speeds?.gpu?.state==='measuring'");
   await checkDots();
+  await checkSpeedTypography();
   await win.webContents.debugger.sendCommand("Emulation.setEmulatedMedia",{features:[{name:"prefers-reduced-motion",value:"reduce"}]});
   assert.equal(await js("getComputedStyle(document.querySelector('[data-processing-speeds] .speed-measuring-dots > span')).animationName"),"none");
   await win.webContents.debugger.sendCommand("Emulation.setEmulatedMedia",{features:[]});win.webContents.debugger.detach();

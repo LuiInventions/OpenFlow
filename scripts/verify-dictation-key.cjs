@@ -44,27 +44,30 @@ app.whenReady().then(async()=>{
     assert.equal(await js(cardDisabled),true);
     assert.equal(await js("document.querySelector('[data-stt-select=openai]').tabIndex"),-1);
     assert.equal(await js("document.querySelector('[data-stt-select=openai]').inert"),false);
-    assert.equal(await js("getComputedStyle(document.querySelector('[data-stt-select=openai]')).opacity"),"0.4");
+    assert.equal(await js("getComputedStyle(document.querySelector('[data-stt-select=openai]')).opacity"),"1");
     await js("document.querySelector('[data-stt-select=openai]').click();document.querySelector('[data-stt-select=openai]').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}))");
     assert.equal(await js("state.confirmSttEngine"),null);
-    const inspectWithoutKey=async scope=>{
-      const position=await js(`(()=>{const button=[...document.querySelectorAll('${scope} [data-stt-info=openai]')].find(el=>el.getBoundingClientRect().width>0);button.scrollIntoView({block:'center'});const r=button.getBoundingClientRect();return {x:Math.round(r.x+r.width/2),y:Math.round(r.y+r.height/2),pointer:getComputedStyle(button).pointerEvents,enabled:button.getAttribute('aria-disabled')};})()`);
-      assert.equal(position.pointer,"auto");assert.equal(position.enabled,"false");
-      win.webContents.sendInputEvent({type:"mouseMove",x:position.x,y:position.y});
-      win.webContents.sendInputEvent({type:"mouseDown",button:"left",clickCount:1,x:position.x,y:position.y});
-      win.webContents.sendInputEvent({type:"mouseUp",button:"left",clickCount:1,x:position.x,y:position.y});
-      await until("state.sttInfoOpenai===true");
-      assert.equal(await js(`getComputedStyle(document.querySelector('${scope} [data-stt-select=openai] .engine-info-view')).display!=='none'`),true);
-      assert.equal(await js(`document.querySelector('${scope} [data-stt-select=openai]').getAttribute('aria-disabled')`),"true");
-      assert.equal(await js(`getComputedStyle(document.querySelector('${scope} [data-stt-select=openai]')).opacity`),"0.4");
-      assert.match(await js(`document.querySelector('${scope} [data-stt-select=openai] .engine-info-view').textContent`),/96%.*WER.*3,6%.*26,0×/);
-      await js("new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))");
-      fs.writeFileSync(path.join(evidence,`gpt-info-no-key-${scope==="#view"?"settings":"onboarding"}.png`),(await win.webContents.capturePage()).toPNG());
-      assert.equal(api.store.getSettings().sttEngine,"parakeet");assert.equal(await js("state.confirmSttEngine"),null);
-      await js(`document.querySelector('${scope} .engine-info-view [data-stt-info=openai]').click()`);
-      await until("state.sttInfoOpenai===false");
-      win.webContents.sendInputEvent({type:"mouseMove",x:5,y:5});
-    };
+    const inspectWithoutKey=async function inspectWithoutKey(scope, disabled = true) {
+  const details = `getComputedStyle(document.querySelector('${scope} [data-stt-select=openai] .engine-info-view')).visibility`;
+  for (let cycle = 0; cycle < 3; cycle++) {
+    win.webContents.sendInputEvent({type:"mouseMove",x:5,y:5});
+    const position=await js(`(()=>{const button=document.querySelector('${scope} .gpt-info-toggle');button.scrollIntoView({block:'center'});window.__gptInfoButton=button;const r=button.getBoundingClientRect();return {x:Math.round(r.x+r.width/2),y:Math.round(r.y+r.height/2)};})()`);
+    win.webContents.sendInputEvent({type:"mouseMove",...position});
+    await until(`${details}==='visible'`);
+    const appearance=await js(`(()=>{const button=document.querySelector('${scope} .gpt-info-toggle'),card=button.closest('.engine-option'),r=button.getBoundingClientRect();return {same:button===window.__gptInfoButton,count:card.querySelectorAll('[data-stt-info=openai]').length,x:r.x+r.width/2,y:r.y+r.height/2,cardOpacity:getComputedStyle(card).opacity,contentOpacity:getComputedStyle(card.querySelector('.engine-info-view')).opacity,buttonOpacity:Number(getComputedStyle(button).opacity),disabled:card.getAttribute('aria-disabled'),filter:getComputedStyle(card).filter};})()`);
+    assert.equal(appearance.same,true);assert.equal(appearance.count,1);assert.ok(Math.abs(appearance.x-position.x)<=.6&&Math.abs(appearance.y-position.y)<=.6,JSON.stringify({scope,cycle,position,appearance}));
+    assert.equal(appearance.cardOpacity,"1");assert.equal(appearance.filter,"none");assert.equal(appearance.contentOpacity,disabled?"0.4":"1");assert.ok(appearance.buttonOpacity>=.8);assert.equal(appearance.disabled,String(disabled));
+    assert.match(await js(`document.querySelector('${scope} [data-stt-select=openai] .engine-info-view').textContent`),/96%.*WER.*3,6%.*26,0×/);
+    win.webContents.sendInputEvent({type:"mouseDown",button:"left",clickCount:1,...position});
+    win.webContents.sendInputEvent({type:"mouseUp",button:"left",clickCount:1,...position});
+    assert.equal(api.store.getSettings().sttEngine,"parakeet");assert.equal(await js("state.confirmSttEngine"),null);
+    if(cycle===0){await js("new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))");fs.writeFileSync(path.join(evidence,`gpt-info-${disabled?'no-key':'verified-key'}-${scope==='#view'?'settings':'onboarding'}.png`),(await win.webContents.capturePage()).toPNG());}
+    const leave=cycle===1?await js(`(()=>{const r=document.querySelector('${scope} [data-stt-select=openai]').getBoundingClientRect();return {x:Math.round(r.left+15),y:Math.round(r.top+60)};})()`):{x:5,y:5};
+    win.webContents.sendInputEvent({type:"mouseMove",...leave});
+    await until(`${details}==='hidden'`);
+    assert.equal(await js(`document.querySelector('${scope} [data-stt-select=openai]').classList.contains('is-pinned')`),false);
+  }
+};
     await inspectWithoutKey("#view");
     await assert.rejects(api.actions["settings.save"]({sttEngine:"openai"}),/valid API key/);
     assert.equal(api.store.getSettings().sttEngine,"parakeet");
@@ -102,6 +105,7 @@ app.whenReady().then(async()=>{
     await until("!state.apiKeyBusy && document.querySelector('#save-key')?.textContent==='Saved'");
     assert.equal(checks,1);assert.deepEqual(api.keyWrites,[true]);assert.equal(fs.existsSync(api.keyPath()),true);
     assert.equal(await js(cardDisabled),false,"Saving enables GPT without a restart");
+    await inspectWithoutKey("#view", false);
     await js("document.querySelector('[data-stt-select=openai]').click()");
     assert.equal(await js("state.confirmSttEngine"),"openai");
     await js("state.confirmSttEngine=null;paintConfirmModal()");
@@ -153,6 +157,7 @@ app.whenReady().then(async()=>{
     responseStatus=200;
     await js("state.onboardingKey='sk-onboard-valid';saveOnboardingKey()");
     await until("!state.onboardingBusy && state.desk.settings.hasWorkingKey");
+    await inspectWithoutKey("#onboarding", false);
     assert.equal(await js("document.querySelector('#onboarding [data-stt-select=openai]').getAttribute('aria-disabled')==='false' && !document.querySelector('#onboarding [data-note-improve-enabled]').disabled && !document.querySelector('#onboarding [data-dictation-cleanup-enabled]').disabled"),true);
     api.rejectKey("sk-onboard-valid");await js("load()");
     assert.equal(api.readKey(),"");assert.equal(fs.existsSync(api.keyPath()),false,"A later rejection removes the saved key");
