@@ -41,7 +41,13 @@ test("stability compares repeated blocks for each length, not the three differen
 test("startup schedules immediately without inspecting external system load",async()=>{
   let started;const gate=new Promise(resolve=>started=resolve);
   const f=fixture({run:async()=>{started();return result();}});
-  f.service.schedule();await gate;await f.service.dispose();
+  let deadline;
+  try {
+    f.service.schedule();
+    // The app's background timer is intentionally unref'd. Keep this isolated
+    // Node 22 test alive while awaiting it, with an explicit failure deadline.
+    await Promise.race([gate,new Promise((_,reject)=>{deadline=setTimeout(()=>reject(new Error("Automatic benchmark did not start")),3000);})]);
+  } finally { clearTimeout(deadline);await f.service.dispose(); }
 });
 
 test("unstable results are provisional, retries are bounded, and real confirmed slowdowns are accepted",async()=>{
