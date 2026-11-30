@@ -11,6 +11,7 @@ const { downloadFile } = require("./model-download");
 const packages = require("./gpu-packages.json");
 const run = promisify(execFile);
 const VERSION = "1.13.4";
+const ARCHIVE_TIMEOUT_MS = 10 * 60 * 1000;
 const MODEL_REVISION = "5fcc0122fe87e8365e339e467af90c67b746218f";
 const MODEL_FILES = [
   ["encoder.onnx", 41838346, "36b758364dfddce472b9a9f75bf6049bbd35c886d7927e3eda80d4ceb3348512"],
@@ -121,10 +122,10 @@ async function installArchive(file, destination, cache, native, receiptPath, sig
   await fsp.mkdir(extracted, { recursive: true });
   const tar = path.join(process.env.SystemRoot || "C:\\Windows", "System32", "tar.exe");
   // Pinned, hashed upstream archives only; inspect paths before extraction.
-  const listing = (await run(tar, ["-tf", destination], { windowsHide: true, maxBuffer: 16 * 1024 * 1024, timeout: 60000, signal })).stdout;
+  const listing = (await run(tar, ["-tf", destination], { windowsHide: true, maxBuffer: 16 * 1024 * 1024, timeout: ARCHIVE_TIMEOUT_MS, signal })).stdout;
   const members = archiveMembers(listing);
   if (!members.length) throw new Error("The GPU package contains no runtime files.");
-  await run(tar, ["-xf", destination, "-C", extracted, ...members], { windowsHide: true, timeout: 180000, signal });
+  await run(tar, ["-xf", destination, "-C", extracted, ...members], { windowsHide: true, timeout: ARCHIVE_TIMEOUT_MS, signal });
   const installedFiles = [];
   for (const source of await walk(extracted)) {
     signal.throwIfAborted();
