@@ -726,15 +726,14 @@ function referenceAccuracyRows(engine) {
 
 function parakeetSpeed(model, device) {
   const result = model.speeds?.[device];
-  const prefix = device === "gpu" ? "" : "≈";
   if (result?.state === "measuring") return { measuring: true, bar: 0, hint: "Local speed check in progress. Your recordings take priority." };
   if (result?.state === "measured" && result.estimated === false && Number.isFinite(result.speedX) && result.speedX > 0) {
     return { label: speedLabel(result.speedX), bar: speedBarPercent(result.speedX), hint: "Verified on this PC: median of repeated measurements for 10, 30 and 60 second speech files across two consistent blocks. Timed inside the speech worker; loading and warm-up excluded. Speed bars use a 100× real-time scale." };
   }
   if (Number.isFinite(result?.previousSpeedX) && result.previousSpeedX > 0) return { label: speedLabel(result.previousSpeedX), bar: speedBarPercent(result.previousSpeedX), hint: "Previous verified speed. A new measurement has not yet been verified; inconsistent results do not replace this value. Real performance changes are shown once confirmed by repeated measurements." };
-  if (result?.state === "provisional" && Number.isFinite(result.speedX) && result.speedX > 0) return { label: `${prefix}${speedLabel(result.speedX)}`, bar: speedBarPercent(result.speedX), hint: "Provisional: this speed check did not meet the 5% stability target. The approximate result is retained without another background run." };
+  if (result?.state === "provisional" && Number.isFinite(result.speedX) && result.speedX > 0) return { label: speedLabel(result.speedX), bar: speedBarPercent(result.speedX), hint: "Provisional: this speed check did not meet the 5% stability target. The approximate result is retained without another background run." };
   const range = PARAKEET_SPEED_RANGES[device];
-  return { label: `${prefix}${range[0]}–${range[1]}×`, bar: range.map(speedBarPercent), hint: "Indicative reference range, not hardware limits. Actual speed can be outside this range. The shaded bar marks this range on a 100× real-time scale. An automatic local check starts once the model is installed, without waiting for low system load." };
+  return { label: `${range[0]}–${range[1]}×`, bar: range.map(speedBarPercent), hint: "Indicative reference range, not hardware limits. Actual speed can be outside this range. The shaded bar marks this range on a 100× real-time scale. An automatic local check starts once the model is installed, without waiting for low system load." };
 }
 
 function speedValueHtml(speed) {
@@ -834,8 +833,10 @@ function paintSetupNotices(model, downloading) {
   }
   setSetupNoticeVisible(notice, "parakeet", showParakeet);
   const cpuMeasured = ["measured", "provisional"].includes(model?.speeds?.cpu?.state);
+  const gpuCheckPending = ["pending", "measuring"].includes(model?.speeds?.gpu?.state);
+  if (gpuCheckPending) soundedSetupNotices.delete("apiKey");
   setSetupNoticeVisible(document.querySelector("#api-key-notice"), "apiKey",
-    Boolean(model?.installed && cpuMeasured && !settings.hasKey && canShow("apiKey")));
+    Boolean(model?.installed && cpuMeasured && !gpuCheckPending && !settings.hasKey && canShow("apiKey")));
 }
 
 function paintSpeechNotice(model) {

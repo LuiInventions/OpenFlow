@@ -133,7 +133,7 @@ app.whenReady().then(async()=>{
   assert.equal(await js(`${parakeetCard}.getAttribute('aria-checked')`),"true");
   assert.equal(await js("document.querySelector('#parakeet-notice').hidden"),true);
   assert.equal(await js(`${apiKeyNotice}.hidden`),true,"Installing the model alone leaves the API key notice hidden");
-  assert.match(await js("document.querySelector('[data-processing-speeds]').textContent"),/CPU.*5–35×.*GPU.*50–100×/);
+  assert.deepEqual(await js("[...document.querySelectorAll('[data-processing-speeds] strong')].map(el=>el.textContent)"),["5–35×","50–100×"]);
   assert.equal(await js("document.querySelector('.processing-speed:nth-child(2) strong').textContent"),"50–100×");
   assert.equal(await js("parakeetSpeed({speeds:{gpu:{state:'provisional',speedX:73.6}}},'gpu').label"),"73,6×");
   assert.match(await js("document.querySelector('[data-stt-select=parakeet] .engine-info-view').textContent"),/95%.*WER.*5,1%/);
@@ -202,19 +202,17 @@ app.whenReady().then(async()=>{
    const finish=pending.resolve;pending=null;finish(measuredResult([factor,factor]));
   };
   assert.equal(await noticeText(),cpuNotice);
-  await js("window.benchmarkVisibilityChanges=0;new MutationObserver(records=>window.benchmarkVisibilityChanges+=records.length).observe(document.querySelector('#benchmark-notice'),{attributeFilter:['hidden']});true");
+  await js(`window.benchmarkVisibilityChanges=0;
+    window.apiNoticeVisibilityChanges=0;
+    const options={attributeFilter:['hidden']};
+    new MutationObserver(records=>window.benchmarkVisibilityChanges+=records.length).observe(document.querySelector('#benchmark-notice'),options);
+    new MutationObserver(records=>window.apiNoticeVisibilityChanges+=records.length).observe(${apiKeyNotice},options);true`);
   complete();await until("state.desk.settings.parakeet.speeds?.cpu?.state==='measured'");
   await until("state.desk.settings.parakeet.speeds?.gpu?.state==='measuring'");
   assert.equal(await noticeText(),gpuNotice);
-  await until(`!${apiKeyNotice}.hidden && window.playedSetupSounds.length===2`);
-  assert.deepEqual(await js("window.playedSetupSounds"),["setup-info.wav","setup-info.wav"]);
-  assert.equal(await js(`${apiKeyNotice}.firstElementChild.dataset.dismissSetup`),"apiKey");
-  await pause(200);
-  await js("new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))");
-  fs.writeFileSync(path.join(evidence,"api-key-after-cpu.png"),(await win.webContents.capturePage()).toPNG());
-  await js(`${apiKeyNotice}.firstElementChild.click();true`);
-  assert.equal(await js(`${apiKeyNotice}.hidden`),true);
-  await until("state.desk.settings.setupNoticesDismissed.apiKey || load().then(()=>Boolean(state.desk.settings.setupNoticesDismissed.apiKey))");
+  assert.equal(await js(`${apiKeyNotice}.hidden`),true,"The API key notice waits while the GPU measures");
+  assert.equal(await js("apiNoticeVisibilityChanges"),0,"The API key notice never flashes between CPU and GPU checks");
+  assert.equal(await js("playedSetupSounds.length"),1);
   assert.equal(await js("benchmarkVisibilityChanges"),0,"CPU-to-GPU handoff keeps the notice visible");
   assert.match(await js("document.querySelector('[data-processing-speeds]').textContent"),/CPU.*10,0×.*GPU/);
   assert.match(await js("document.querySelector('[data-stt-select=parakeet] .engine-info-view').textContent"),/10,0×/);
@@ -238,7 +236,7 @@ app.whenReady().then(async()=>{
   assert.doesNotMatch(await js("document.querySelector('[data-stt-select=parakeet] .engine-info-view').textContent"),/20,0×/);
   assert.match(await js("document.querySelector('[data-stt-select=parakeet] .engine-metric-row:last-child strong').title"),/Previous verified/);
   await js("paintModelProgress({...__verifiedModel,speeds:{...__verifiedModel.speeds,cpu:{state:'provisional',estimated:true,speedX:12}}})");
-  assert.match(await js("document.querySelector('[data-processing-speeds]').textContent"),/CPU.*≈12,0×/);
+  assert.equal(await js("document.querySelector('[data-processing-speeds] strong').textContent"),"12,0×");
   assert.match(await js("document.querySelector('[data-stt-select=parakeet] .engine-metric-row:last-child strong').title"),/Provisional/);
   await js("paintModelProgress(__verifiedModel);delete window.__verifiedModel");
   await js("load()");
@@ -265,6 +263,23 @@ app.whenReady().then(async()=>{
   fs.writeFileSync(path.join(evidence,"floating-gpu.png"),(await win.webContents.capturePage()).toPNG());
   win.setContentSize(820,900);
   complete();await until("state.desk.settings.parakeet.speeds?.gpu?.state==='measured'");
+  await until(`!${apiKeyNotice}.hidden && playedSetupSounds.length===2`);
+  assert.equal(await js(`${apiKeyNotice}.firstElementChild.dataset.dismissSetup`),"apiKey");
+  await js(`window.completedModel=state.desk.settings.parakeet;
+    window.reportGpuSetupState=gpu=>paintModelProgress({...completedModel,speeds:{...completedModel.speeds,gpu}});
+    reportGpuSetupState({state:'unavailable'});`);
+  assert.equal(await js(`${apiKeyNotice}.hidden`),false,"A completed CPU check is enough without an available GPU check");
+  await js("reportGpuSetupState({state:'pending'})");
+  assert.equal(await js(`${apiKeyNotice}.hidden`),true,"A GPU check queued later hides an open hint");
+  await js("reportGpuSetupState({state:'measuring'})");
+  assert.equal(await js(`${apiKeyNotice}.hidden`),true);
+  await js("reportGpuSetupState({state:'provisional',speedX:73.6})");
+  await until(`!${apiKeyNotice}.hidden && playedSetupSounds.length===3`);
+  await js(`${apiKeyNotice}.firstElementChild.click();true`);
+  await until("state.desk.settings.setupNoticesDismissed.apiKey || load().then(()=>Boolean(state.desk.settings.setupNoticesDismissed.apiKey))");
+  await js("reportGpuSetupState({state:'measuring'});paintModelProgress(completedModel)");
+  assert.equal(await js(`${apiKeyNotice}.hidden`),true,"The X keeps the hint closed across later GPU checks");
+  assert.equal(await js("playedSetupSounds.length"),3);
   await until("document.querySelector('#benchmark-notice').hidden");
   assert.equal(await noticeText(),"");
   await openTab("settings");
@@ -304,7 +319,7 @@ app.whenReady().then(async()=>{
    assert.equal(await js("getComputedStyle(document.querySelector('.gpu-model-tooltip')).visibility"),"hidden");
   }
   await api.stop();win.destroy();
-  console.log(JSON.stringify({verified:true,automaticStartup:true,pausedForUser:true,cpuAndGpuMedian:true,deviceSwitchPreservesMeasurement:true,cache:true,noHistory:true,unsavedInputPreserved:true,spinnerCpuAndGpu:true,reducedMotion:true,calls}));
+  console.log(JSON.stringify({verified:true,automaticStartup:true,pausedForUser:true,cpuAndGpuMedian:true,deviceSwitchPreservesMeasurement:true,cache:true,noHistory:true,unsavedInputPreserved:true,spinnerCpuAndGpu:true,reducedMotion:true,apiKeyNoticeWaitsForGpu:true,apiKeyNoticeReturnsAfterLaterGpuCheck:true,dismissalPersists:true,calls}));
   app.exit(0);
  }catch(error){console.error(error);await api?.stop();if(win&&!win.isDestroyed())win.destroy();app.exit(1);}
 });

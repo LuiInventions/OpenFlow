@@ -129,7 +129,7 @@ Download the latest Windows installer from the [**Releases**](https://github.com
 - **`OpenFlow-Setup-<version>.exe`** downloads the Windows application package during setup. It supports a custom install directory and adds Start Menu and Desktop shortcuts.
 - **`OpenFlow-Setup-<version>-local.exe`** includes the Windows application package for offline installation.
 
-OpenFlow opens Settings on the first launch. After five seconds, it shows a hint for downloading Parakeet v3 for offline dictation. You can also start the download from the Models section in Settings. Download progress appears in the upper-right corner. After Parakeet is installed and its CPU speed check finishes, a second hint opens the API key field for AI features and gpt-transcribe. A brief sound accompanies each hint, and the close button on the left dismisses it.
+OpenFlow opens Settings on the first launch. After five seconds, it shows a hint for downloading Parakeet v3 for offline dictation. You can also start the download from the Models section in Settings. Download progress appears in the upper-right corner. After Parakeet is installed and its CPU speed check finishes, a second hint opens the API key field for AI features and gpt-transcribe. When a GPU speed check is queued or running, the hint waits for it to finish. A brief sound accompanies each hint, and the close button on the left dismisses it.
 
 Requirements: Windows 10 or Windows 11 (64-bit). An OpenAI API key is optional.
 
