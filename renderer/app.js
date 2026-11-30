@@ -46,6 +46,7 @@ let draggedShelfId = null;
 // Default bubble: microphone and voice note are not included (can be added in Settings).
 const DEFAULT_BUBBLE_ELEMENTS = ["note", "tune", "shot"];
 const SETUP_NOTICE_DELAY_MS = 5000;
+const GPU_SETUP_SPEED = "Parakeet can run about 20× faster on GPU than on CPU.";
 const dismissedSetupNotices = new Set();
 const soundedSetupNotices = new Set();
 let setupNoticeTimer;
@@ -852,7 +853,7 @@ function paintSetupNotices(model, downloading) {
   const suggestGpu = Boolean(hasCompatibleGpu(gpu) && gpu.totalBytes > 0 && !gpu.installed && !gpuNoticeVisible && cpuMeasured && apiKeyResolved && canShow("parakeetGpu"));
   if (suggestGpu) {
     const message = gpuNotice.querySelector("[role=status]");
-    const label = `Enable Parakeet on your NVIDIA GPU. ${gpuDownloadSize(gpu.totalBytes)}.`;
+    const label = `${GPU_SETUP_SPEED} ${gpuDownloadSize(gpu.totalBytes)}.`;
     if (message.textContent !== label) message.textContent = label;
   }
   setSetupNoticeVisible(gpuNotice, "parakeetGpu", suggestGpu);
@@ -1241,7 +1242,7 @@ function paintGpuModal() {
   const failed = flow.stage === "error";
   const title = failed ? `Could not switch to ${target}` : install ? "Install Parakeet for GPU?" : `Switch Parakeet to ${target}?`;
   const description = failed ? flow.error : install
-    ? `Parakeet model and GPU dependencies. ${gpuDownloadSize(gpu.totalBytes)}.`
+    ? `${GPU_SETUP_SPEED} Includes the model and GPU dependencies. ${gpuDownloadSize(gpu.totalBytes)}.`
     : flow.device === "cpu" && parakeet.speeds?.cpu?.state === "unavailable"
       ? "OpenFlow will download the CPU model for local dictation."
       : `Your next local dictations and voice notes will use ${target}.`;

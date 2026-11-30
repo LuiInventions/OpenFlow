@@ -107,10 +107,10 @@ app.whenReady().then(async () => {
     await js("document.querySelector('[data-dismiss-setup=apiKey]').click()");
     await until("!document.querySelector('#parakeet-gpu-notice').hidden");
     const gpuOffer = await js("document.querySelector('#parakeet-gpu-notice [role=status]').textContent");
-    assert.equal(gpuOffer, "Enable Parakeet on your NVIDIA GPU. 4.1 GB.");
+    assert.equal(gpuOffer, "Parakeet can run about 20× faster on GPU than on CPU. 4.1 GB.");
     await js("document.querySelector('[data-gpu-download]').click()");
     const installDialog = await js("document.querySelector('#gpu-modal .sub').textContent");
-    assert.equal(installDialog, "Parakeet model and GPU dependencies. 4.1 GB.");
+    assert.equal(installDialog, "Parakeet can run about 20× faster on GPU than on CPU. Includes the model and GPU dependencies. 4.1 GB.");
     assert.equal(calls.length, 0);
     await js("document.querySelector('[data-gpu-close]').click()");
     assert.equal(calls.length, 0);
