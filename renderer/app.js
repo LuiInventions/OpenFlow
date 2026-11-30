@@ -340,6 +340,7 @@ function updateApiKeyControls() {
 
 function render() {
   window.OpenflowSelect.close();
+  if (state.desk) paintBenchmarkNotice(state.desk.settings?.parakeet);
   const nav = document.querySelector("#nav");
   nav.innerHTML = views.map(([id, label, icon]) => {
     const current = id === state.view ? ' aria-current="page"' : "";
@@ -775,7 +776,55 @@ function sttCardsHtml(sttEngine, onboarding = false) {
   return `<div class="engine-grid${model.downloading || (model.progress?.error && !model.installed) ? " has-model-progress" : ""}" role="radiogroup" aria-label="Speech-to-Text Engine">${parakeetCardHtml(sttEngine, onboarding)}${openaiCardHtml(sttEngine)}</div>`;
 }
 
+let benchmarkNoticeHideTimer;
+let benchmarkCountdown;
+function paintBenchmarkNotice(model) {
+  const notice = document.querySelector("#benchmark-notice");
+  const message = document.querySelector("#benchmark-notice-message");
+  const time = document.querySelector("#benchmark-notice-time");
+  const device = ["cpu", "gpu"].find(target => model?.speeds?.[target]?.state === "measuring");
+  clearInterval(benchmarkCountdown);
+  if (!device) {
+    // Let the next GPU status replace the CPU notice during the handoff.
+    if (!notice.hidden && benchmarkNoticeHideTimer === undefined) {
+      benchmarkNoticeHideTimer = setTimeout(() => {
+        benchmarkNoticeHideTimer = undefined;
+        notice.hidden = true;
+        message.textContent = "";
+        time.textContent = "";
+      }, 150);
+    }
+    return;
+  }
+
+  clearTimeout(benchmarkNoticeHideTimer);
+  benchmarkNoticeHideTimer = undefined;
+  if (notice.hidden) notice.hidden = false;
+  const text = `Measuring STT model speed on ${device.toUpperCase()}`;
+  if (message.textContent !== text) message.textContent = text;
+
+  const progress = model.benchmarkProgress?.device === device ? model.benchmarkProgress : null;
+  if (progress?.phase === "paused") time.textContent = "Paused";
+  else if (!progress || progress.phase === "preparing") time.textContent = "Warming up…";
+  else if (progress.remainingMs === null) time.textContent = "Calculating time…";
+  else if (progress.remainingMs <= 0) time.textContent = "Finishing…";
+  else {
+    const deadline = progress.updatedAt + progress.remainingMs;
+    const update = () => {
+      const seconds = Math.ceil((deadline - Date.now()) / 1000);
+      const minutes = Math.floor(seconds / 60);
+      const left = (minutes ? `${minutes} min ` : "") + `${seconds % 60} sec left`;
+      const label = seconds > 0 ? left : "Updating time…";
+      if (time.textContent !== label) time.textContent = label;
+      if (seconds <= 0) clearInterval(benchmarkCountdown);
+    };
+    benchmarkCountdown = setInterval(update, 250);
+    update();
+  }
+}
+
 function paintModelProgress(model) {
+  paintBenchmarkNotice(model);
   if (!state.desk) return;
   const wasInstalled = Boolean(state.desk.settings.parakeet?.installed);
   const previousDevice = state.desk.settings.parakeet?.device;
@@ -1513,6 +1562,7 @@ function paintConfirmModal() {
 document.addEventListener("DOMContentLoaded", () => {
   window.openflow?.on?.("gpu-progress", value => {
     if (state.desk?.settings) { state.desk.settings.gpu = value.gpu; state.desk.settings.parakeet = value.parakeet; }
+    paintBenchmarkNotice(value.parakeet);
     paintGpuSwitch();
     if (state.gpuFlow) { state.gpuFlow.progress = value.gpu.progress; paintGpuModal(); }
   });
@@ -2474,6 +2524,12 @@ document.addEventListener("DOMContentLoaded", () => {
   if (!window.openflow) return;
   window.openflow.on("note-voice", onEditorVoice);
   window.openflow.on("model-install-progress", paintModelProgress);
+  window.openflow.on("benchmark-progress", progress => {
+    const model = state.desk?.settings?.parakeet;
+    if (model?.speeds?.[progress.device]?.state !== "measuring") return;
+    model.benchmarkProgress = progress;
+    paintBenchmarkNotice(model);
+  });
   window.openflow.on("shortcut-key", data => { onShortcutKey(data).catch(() => {}); });
   // Recording ends when the user clicks anywhere else or leaves the window.
   document.addEventListener("pointerdown", event => {

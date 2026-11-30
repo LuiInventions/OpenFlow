@@ -7,7 +7,7 @@ const { downloadFile } = require("./model-download");
 const { createHost } = require("./parakeet-host");
 const { performance } = require("node:perf_hooks");
 const { createHash } = require("node:crypto");
-const { METHOD, REPEATS, CPU_REPEATS, MAX_BLOCKS, summarize } = require("./benchmark-statistics");
+const { METHOD, REPEATS, CPU_REPEATS, MAX_BLOCKS, median, summarize } = require("./benchmark-statistics");
 const { cpuTimes, cpuUsage, gpuTelemetry } = require("./benchmark-telemetry");
 const gpu = require("./gpu");
 const cpuInfo = os.cpus() || [];
@@ -100,6 +100,11 @@ function yieldBenchmarkWorker(job) {
   return stopBenchmarkHost(job);
 }
 
+function reportBenchmarkProgress(job, phase, remainingMs = null) {
+  job.progress = { device: job.device, phase, remainingMs, updatedAt: Date.now() };
+  try { job.onProgress?.(job.progress); } catch {}
+}
+
 function pauseBenchmark() {
   const job = benchmarkJob;
   if (!job || job.cancelled) return;
@@ -110,6 +115,7 @@ function pauseBenchmark() {
     job.controller.abort();
     const stopped = Promise.allSettled([yieldBenchmarkWorker(job), job.active]);
     job.pause = { gate, resume, stopped };
+    reportBenchmarkProgress(job, "paused");
   }
   job.pause.resumeRequested = false;
   return job.pause.stopped;
@@ -128,6 +134,7 @@ function resumeBenchmark() {
     job.warmed = false;
     job.pause = null;
     job.controller = new AbortController();
+    reportBenchmarkProgress(job, "preparing");
     pause.resume();
   });
 }
@@ -159,13 +166,14 @@ async function benchmarkStep(job, operation) {
   }
 }
 
-function measureSpeed(target, userDataPath) {
+function measureSpeed(target, userDataPath, onProgress) {
   if (!["cpu", "gpu"].includes(target)) return Promise.reject(new Error("Invalid speech device"));
   if (benchmarkJob || switching || activeTranscriptions || installPromise || loadPromise) return Promise.reject(new Error("Speech engine is busy"));
-  const job = { controller: new AbortController(), host: null, promise: null, device: target, pauses: 0 };
+  const job = { controller: new AbortController(), host: null, promise: null, device: target, pauses: 0, onProgress };
   benchmarkJob = job;
   job.promise = (async () => {
     try {
+      reportBenchmarkProgress(job, "preparing");
       if (target === "cpu" ? !isModelInstalled(userDataPath) : !gpu.status(userDataPath).available || !gpu.status(userDataPath).installed) throw new Error("Model is not installed");
       const card = gpu.status(userDataPath).device;
       const fixtures = require("./benchmark-audio/manifest.json");
@@ -177,6 +185,37 @@ function measureSpeed(target, userDataPath) {
         if (audio.sampleRate !== 16000 || audio.samples.length !== fixture.durationSeconds * 16000) throw new Error("Invalid speed-check duration");
         return { ...audio, durationSeconds: fixture.durationSeconds, iterations: 1 };
       });
+      const repeats = target === "cpu" ? CPU_REPEATS : REPEATS;
+      // Two blocks are mandatory. Add the third only if the stability check requires it.
+      let blocksPlanned = 2;
+      let probesCompleted = 0;
+      const probeTimes = [];
+      const timings = new Map(audios.map(audio => [audio.durationSeconds, { completed: 0, recent: [] }]));
+      function reportRemaining() {
+        if (job.pause || job.cancelled) return;
+        let remainingMs = 0;
+        for (const { completed, recent } of timings.values()) {
+          if (!recent.length) {
+            reportBenchmarkProgress(job, "measuring");
+            return;
+          }
+          remainingMs += (blocksPlanned * repeats - completed) * median(recent);
+        }
+        if (probeTimes.length) remainingMs += (blocksPlanned * 2 - probesCompleted) * median(probeTimes);
+        reportBenchmarkProgress(job, "measuring", remainingMs);
+      }
+      async function readGpuTelemetry() {
+        const { value, durationMs } = await benchmarkStep(job, async signal => {
+          const start = performance.now();
+          const value = await gpuTelemetry(card, signal);
+          return { value, durationMs: performance.now() - start };
+        });
+        probesCompleted++;
+        probeTimes.push(durationMs);
+        reportRemaining();
+        return value;
+      }
+
       let pilotsCompleted = 0;
       async function prepareHost(signal) {
         if (!job.host) {
@@ -205,6 +244,7 @@ function measureSpeed(target, userDataPath) {
         }
         signal.throwIfAborted();
         job.warmed = true;
+        if (target === "cpu" || pilotsCompleted === audios.length) reportRemaining();
         return host;
       }
 
@@ -222,10 +262,9 @@ function measureSpeed(target, userDataPath) {
         pilotsCompleted++;
       }
       const blocks = [];
-      const repeats = target === "cpu" ? CPU_REPEATS : REPEATS;
       for (let block = 0; block < MAX_BLOCKS; block++) {
         const pauses = job.pauses;
-        const beforeGpu = target === "gpu" ? await benchmarkStep(job, signal => gpuTelemetry(card, signal)) : null;
+        const beforeGpu = target === "gpu" ? await readGpuTelemetry() : null;
         const beforeCpu = cpuTimes();
         const samples = [];
         for (let repeat = 0; repeat < repeats; repeat++) for (let i = 0; i < audios.length; i++) {
@@ -241,9 +280,14 @@ function measureSpeed(target, userDataPath) {
             return { durationSeconds: audio.durationSeconds, elapsedMs, cpuMs, iterations: audio.iterations, roundTripMs, speedX: audio.durationSeconds * 1000 / elapsedMs };
           });
           samples.push(sample);
+          const timing = timings.get(sample.durationSeconds);
+          timing.completed++;
+          timing.recent.push(sample.roundTripMs);
+          if (timing.recent.length > 3) timing.recent.shift();
+          reportRemaining();
         }
         const afterCpu = cpuTimes();
-        const afterGpu = target === "gpu" ? await benchmarkStep(job, signal => gpuTelemetry(card, signal)) : null;
+        const afterGpu = target === "gpu" ? await readGpuTelemetry() : null;
         // Whole-block telemetry would include dictation during a pause.
         const uninterrupted = pauses === job.pauses;
         blocks.push({ samples, telemetry: {
@@ -254,6 +298,10 @@ function measureSpeed(target, userDataPath) {
         } });
         const result = summarize(blocks, repeats);
         if (result.stable || blocks.length === MAX_BLOCKS) return result;
+        if (blocks.length === blocksPlanned) {
+          blocksPlanned++;
+          reportRemaining();
+        }
       }
     } finally {
       await stopBenchmarkHost(job);
@@ -552,6 +600,7 @@ function getStatus(userDataPath) {
     progress: downloadProgress,
     downloading: Boolean(installPromise),
     benchmarking: benchmarkJob?.device || Boolean(benchmarkJob),
+    benchmarkProgress: benchmarkJob?.progress,
   };
 }
 

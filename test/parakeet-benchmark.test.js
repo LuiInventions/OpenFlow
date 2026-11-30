@@ -27,7 +27,11 @@ function fixture({blocked=false,drift=false,speedFactor=1,measureGate}={}) {
 }
 test("benchmarks the exact fixtures after an untimed warm-up and keeps the selected device",async()=>{
   const {model,hosts}=fixture();
-  const result=await model.measureSpeed("gpu","profile");
+  const progress=[];
+  const result=await model.measureSpeed("gpu","profile",value=>progress.push(value));
+  assert.equal(progress[0].phase,"preparing");
+  assert.equal(progress.find(value=>value.remainingMs>0).remainingMs,300000,"GPU ETA uses completed batch and probe wall times");
+  assert.equal(progress.at(-1).remainingMs,0);
   assert.deepEqual(hosts[0].lengths,[160000,480000,960000]);
   assert.equal(hosts[0].measured.length,33,"three GPU pilot calls are untimed warm-up");
   for(const length of [160000,480000,960000])assert.equal(hosts[0].measured.slice(3).filter(n=>n===length).length,10);
@@ -44,14 +48,22 @@ test("benchmarks the exact fixtures after an untimed warm-up and keeps the selec
 });
 test("inconsistent blocks get one additional block and remain explicitly provisional",async()=>{
   const {model,hosts}=fixture({drift:true});
-  const result=await model.measureSpeed("cpu","profile");
+  const remaining=[];
+  const result=await model.measureSpeed("cpu","profile",value=>remaining.push(value.remainingMs));
   assert.equal(result.stable,false);assert.equal(result.blocks.length,3);
+  assert.deepEqual(remaining.slice(remaining.indexOf(0),remaining.indexOf(0)+2),[0,90000],"ETA adds the extra block only when required");
   assert.equal(hosts[0].measured.length,27);assert.equal(hosts[0].stopped,true);
 });
 
 test("CPU work is roughly halved while retaining all lengths and two consistent blocks",async()=>{
   const {model,hosts}=fixture();
-  const result=await model.measureSpeed("cpu","profile"),host=hosts[0];
+  const progress=[];
+  const result=await model.measureSpeed("cpu","profile",value=>progress.push(value)),host=hosts[0];
+  const firstTime=progress.findIndex(value=>value.remainingMs>0);
+  assert.equal(progress[firstTime].remainingMs,150000,"no ETA until every length has been timed");
+  assert.equal(progress[firstTime-1].remainingMs,null);
+  assert.equal(progress[firstTime+1].remainingMs,140000,"completed work reduces the time based on real sample throughput");
+  assert.equal(progress.at(-1).remainingMs,0);
   assert.deepEqual(host.lengths,[160000],"one short CPU warm-up outside the timed samples");
   assert.equal(host.measured.length,18);assert.equal(result.blocks.length,2);assert.equal(result.stable,true);
   for(const sample of result.samples)assert.equal(sample.count,6);
@@ -115,6 +127,8 @@ for (const device of ["cpu", "gpu"]) {
     await model.pauseBenchmark();
     assert.equal(hosts[0].stopped, true);
     assert.equal(model.getStatus("profile").benchmarking, device);
+    assert.equal(model.getStatus("profile").benchmarkProgress.phase, "paused");
+    assert.equal(model.getStatus("profile").benchmarkProgress.remainingMs, null);
 
     await model.switchDevice("gpu", "profile");
     assert.equal(model.getStatus("profile").device, "gpu");

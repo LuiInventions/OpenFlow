@@ -113,7 +113,10 @@ function setupSpeedChecks() {
     userData, version: require("../package.json").version,
     identity: target => parakeet.speedIdentity(target, userData),
     available: () => { const card = gpu.status(userData); return { cpu: parakeet.isModelInstalled(userData), gpu: card.available && card.installed }; },
-    isBusy: busy, run: target => parakeet.measureSpeed(target, userData), cancel: () => parakeet.cancelBenchmark(),
+    isBusy: busy, cancel: () => parakeet.cancelBenchmark(),
+    run: target => parakeet.measureSpeed(target, userData, progress => {
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("benchmark-progress", progress);
+    }),
     onChange: () => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("model-install-progress", speechModelStatus(userData)); },
     onIdle: () => { if (!busy()) syncSttEngine(); },
   });

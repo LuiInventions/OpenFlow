@@ -26,14 +26,20 @@ app.whenReady().then(async()=>{
   const calls=[];
   gpu.status=()=>({available:true,installed,checked:true,device:{name:"Test GPU",build:"cuda11"}});
   gpu.detect=async()=>gpu.status();gpu.install=async()=>{installed=true;};
-  parakeet.getStatus=()=>({installed:true,state:"ready",device,deviceName:device==="cpu"?"Intel(R) Core(TM) i7-7700K CPU @ 4.20GHz":"NVIDIA GeForce GTX 1080",benchmarking:Boolean(pending)});
+  const reportProgress=(phase,remainingMs=null)=>{
+   pending.progress={device:pending.target,phase,remainingMs,updatedAt:Date.now()};
+   pending.onProgress(pending.progress);
+  };
+  parakeet.getStatus=()=>({installed:true,state:"ready",device,deviceName:device==="cpu"?"Intel(R) Core(TM) i7-7700K CPU @ 4.20GHz":"NVIDIA GeForce GTX 1080",benchmarking:Boolean(pending),benchmarkProgress:pending?.progress});
   parakeet.startBackground=async()=>{backgroundStarts++;};
   parakeet.isModelInstalled=()=>true;parakeet.speedIdentity=target=>`${target}-fixed-hardware`;
   parakeet.switchDevice=async target=>{device=target;};
-  parakeet.pauseBenchmark=()=>{if (pending) {paused=true;return Promise.resolve();}};
-  parakeet.resumeBenchmark=()=>{paused=false;};
+  parakeet.pauseBenchmark=()=>{if (pending) {paused=true;reportProgress("paused");return Promise.resolve();}};
+  parakeet.resumeBenchmark=()=>{if (paused && pending) reportProgress("preparing");paused=false;};
   parakeet.transcribeWav=()=>new Promise(resolve=>{assert.equal(paused,true);finishTranscription=resolve;});
-  parakeet.measureSpeed=target=>new Promise((resolve,reject)=>{calls.push(target);pending={target,resolve,reject};});
+  parakeet.measureSpeed=(target,_userData,onProgress)=>new Promise((resolve,reject)=>{
+   calls.push(target);pending={target,resolve,reject,onProgress};reportProgress("preparing");
+  });
   parakeet.cancelBenchmark=async()=>{pending?.reject(new Error("Interrupted by user"));pending=null;};
   win=new BrowserWindow({show:false,width:820,height:900,webPreferences:{preload:path.join(root,"electron/preload.cjs"),contextIsolation:true,backgroundThrottling:false}});
   api.setWindow(win);await win.loadFile(path.join(root,"renderer/index.html"));
@@ -45,18 +51,46 @@ app.whenReady().then(async()=>{
    const spinner=await js(`(()=>{const icon=document.querySelector('[data-processing-speeds] .speed-spinner'),style=getComputedStyle(icon),motion=icon.getAnimations()[0];motion.pause();motion.currentTime=0;const first=getComputedStyle(icon).transform;motion.currentTime=200;const next=getComputedStyle(icon).transform;motion.play();return {name:style.animationName,label:icon.getAttribute('aria-label'),text:icon.textContent,width:icon.offsetWidth,height:icon.offsetHeight,rotating:first!==next};})()`);
    assert.deepEqual(spinner,{name:"speed-spin",label:"Measuring speed",text:"",width:12,height:12,rotating:true});
   };
+  const openTab=async view=>{
+   await js("document.querySelector('[data-nav="+view+"]').click();true");
+   await until("document.querySelector('main').dataset.view==='"+view+"'");
+  };
+  const noticeText=()=>js("document.querySelector('#benchmark-notice-message').textContent");
+  const noticeTime="document.querySelector('#benchmark-notice-time').textContent";
+  const cpuNotice="Measuring STT model speed on CPU";
+  const gpuNotice="Measuring STT model speed on GPU";
   await until("Boolean(state.desk)");
+  assert.equal(await js("document.querySelector('#benchmark-notice').hidden"),true);
   await js("state.view='settings';state.sttInfoParakeet=true;load()");
   assert.match(await js("document.querySelector('[data-processing-speeds]').textContent"),/CPU.*5–35×.*GPU.*50–100×/);
   assert.match(await js("document.querySelector('[data-stt-select=parakeet] .engine-info-view').textContent"),/95%.*WER.*5,1%/);
   assert.match(await js("document.querySelector('[data-stt-select=openai] .engine-info-view').textContent"),/96%.*WER.*3,6%/);
   assert.deepEqual(await js("(()=>{const bar=document.querySelector('[data-stt-select=parakeet] .engine-metric-row:last-child .engine-bar-fill');return {range:bar.classList.contains('is-range'),width:bar.style.width,start:bar.style.marginLeft};})()"),{range:true,width:"30%",start:"5%"});
-  await js("document.querySelector('#api-key').value='unsaved-benchmark-input';true");
+
   assert.equal(await js("document.querySelector('.engine-speed-labels > span').textContent"),"Speed (Intel Core i7-7700K)");
   api.start();
   // The actual startup timer fires without dictation or a manual measurement action.
   await until("state.desk.settings.parakeet.speeds?.cpu?.state==='measuring'");
   assert.deepEqual(calls,["cpu"]);
+  assert.equal(await js(noticeTime),"Warming up\u2026");
+  reportProgress("measuring");
+  await until(noticeTime+"==='Calculating time\u2026'");
+  reportProgress("measuring",79000);
+  await until(noticeTime+"==='1 min 19 sec left'");
+  await until(noticeTime+"==='1 min 18 sec left'");
+  for (const view of ["dictate","notes","commands","usage","settings"]) {
+   await openTab(view);
+   assert.equal(await js("document.querySelector('#benchmark-notice').hidden"),false);
+   assert.equal(await noticeText(),cpuNotice);
+  }
+  win.setContentSize(720,500);
+  await js("new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))");
+  const noticeAtScroll=await js("(()=>{const notice=document.querySelector('#benchmark-notice'),main=document.querySelector('main'),message=document.querySelector('#benchmark-notice-message'),icon=notice.querySelector('.benchmark-notice-icon'),before=notice.getBoundingClientRect();main.scrollTop=main.scrollHeight;const after=notice.getBoundingClientRect(),style=getComputedStyle(notice),iconStyle=getComputedStyle(icon);return {scroll:main.scrollTop,anchored:before.top===after.top&&before.right===after.right,position:style.position,top:after.top,right:window.innerWidth-after.right,overlay:main.getBoundingClientRect().top<after.top,pointerEvents:style.pointerEvents,color:iconStyle.backgroundColor,shape:iconStyle.borderRadius,singleLine:getComputedStyle(message).whiteSpace==='nowrap'&&message.scrollWidth<=message.clientWidth};})()");
+  assert.ok(noticeAtScroll.scroll>0);
+  assert.deepEqual({...noticeAtScroll,scroll:0},{scroll:0,anchored:true,position:"fixed",top:50,right:22,overlay:true,pointerEvents:"none",color:"rgb(37, 99, 235)",shape:"50%",singleLine:true});
+  await js("document.querySelector('main').scrollTop=0;true");
+  win.setContentSize(820,900);
+  await js("document.querySelector('#api-key').value='unsaved-benchmark-input';true");
   api.syncEngine();assert.equal(backgroundStarts,0,"scheduled engine warm-up must not cancel the immediate benchmark");
   assert.doesNotMatch(await js("document.querySelector('[data-processing-speeds]').textContent"),/Measuring/);
   assert.equal(await js("document.querySelector('.engine-info-view .speed-spinner').textContent"),"");
@@ -65,6 +99,7 @@ app.whenReady().then(async()=>{
   fs.writeFileSync(path.join(evidence,"measuring-cpu.png"),(await win.webContents.capturePage()).toPNG());
   const capture = api.startCapture();
   assert.equal(paused,true);
+  await until(noticeTime+"==='Paused'");
   api.stopCapture();
   const {token} = api.actions["speech.session"]({});
   assert.equal(api.actions["speech.part"]({token,audio:Buffer.alloc(128)}),true);
@@ -78,6 +113,7 @@ app.whenReady().then(async()=>{
   assert.equal((await finishing).empty,true);
   await api.actions["speech.captureDone"]({captureId:capture,token});
   assert.equal(paused,false);
+  await until(noticeTime+"==='Warming up\u2026'");
   const silentCapture = api.startCapture();
   api.stopCapture();
   assert.equal(paused,true);
@@ -88,8 +124,12 @@ app.whenReady().then(async()=>{
    const factor=pending.target==="gpu"?10:1;
    const finish=pending.resolve;pending=null;finish(measuredResult([factor,factor]));
   };
+  assert.equal(await noticeText(),cpuNotice);
+  await js("window.benchmarkVisibilityChanges=0;new MutationObserver(records=>window.benchmarkVisibilityChanges+=records.length).observe(document.querySelector('#benchmark-notice'),{attributeFilter:['hidden']});true");
   complete();await until("state.desk.settings.parakeet.speeds?.cpu?.state==='measured'");
   await until("state.desk.settings.parakeet.speeds?.gpu?.state==='measuring'");
+  assert.equal(await noticeText(),gpuNotice);
+  assert.equal(await js("benchmarkVisibilityChanges"),0,"CPU-to-GPU handoff keeps the notice visible");
   assert.match(await js("document.querySelector('[data-processing-speeds]').textContent"),/CPU.*10,0×.*GPU/);
   assert.match(await js("document.querySelector('[data-stt-select=parakeet] .engine-info-view').textContent"),/10,0×/);
   assert.equal(await js("document.querySelector('[data-stt-select=parakeet] .engine-metric-row:last-child .engine-bar-fill').style.width"),"10%");
@@ -127,7 +167,18 @@ app.whenReady().then(async()=>{
   await win.webContents.debugger.sendCommand("Emulation.setEmulatedMedia",{features:[{name:"prefers-reduced-motion",value:"reduce"}]});
   assert.equal(await js("getComputedStyle(document.querySelector('[data-processing-speeds] .speed-spinner')).animationName"),"none");
   await win.webContents.debugger.sendCommand("Emulation.setEmulatedMedia",{features:[]});win.webContents.debugger.detach();
+  await openTab("notes");
+  assert.equal(await noticeText(),gpuNotice);
+  reportProgress("measuring",42000);
+  await until(noticeTime+"==='42 sec left'");
+  win.setContentSize(820,510);
+  await js("new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))");
+  fs.writeFileSync(path.join(evidence,"floating-gpu.png"),(await win.webContents.capturePage()).toPNG());
+  win.setContentSize(820,900);
   complete();await until("state.desk.settings.parakeet.speeds?.gpu?.state==='measured'");
+  await until("document.querySelector('#benchmark-notice').hidden");
+  assert.equal(await noticeText(),"");
+  await openTab("settings");
   assert.match(await js("document.querySelector('[data-processing-speeds]').textContent"),/CPU.*10,0×.*GPU.*100,0×/);
   assert.match(await js("document.querySelector('[data-stt-select=parakeet] .engine-info-view').textContent"),/100,0×/);
   assert.equal(await js("document.querySelector('[data-stt-select=parakeet] .engine-metric-row:last-child .engine-bar-fill').style.width"),"100%");

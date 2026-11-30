@@ -214,8 +214,8 @@ test("refreshes the GPU result from an earlier build of the same release", async
   }
 });
 
-test("upgrading to 2.0.0 automatically measures CPU before GPU with both old results cached", async () => {
-  const f = fixture({ version: "1.5.61" });
+test("upgrading to 2.0.1 automatically measures CPU before GPU with both old results cached", async () => {
+  const f = fixture({ version: "2.0.0" });
   f.devices({ cpu: true, gpu: true });
   await f.service.tick();
   await f.service.tick();
@@ -226,7 +226,7 @@ test("upgrading to 2.0.0 automatically measures CPU before GPU with both old res
   const cpuGate = new Promise(resolve => { finishCpu = resolve; });
   const cpuStarted = new Promise(resolve => { startedCpu = resolve; });
   const gpuStarted = new Promise(resolve => { startedGpu = resolve; });
-  const release = createSpeechBenchmark({ ...f.options, version: "2.0.0", run: async device => {
+  const release = createSpeechBenchmark({ ...f.options, version: "2.0.1", run: async device => {
     calls.push(device);
     if (device === "cpu") {
       startedCpu();
@@ -249,7 +249,7 @@ test("upgrading to 2.0.0 automatically measures CPU before GPU with both old res
     assert.equal(release.status().gpu.state, "pending");
     finishCpu();
     await Promise.race([gpuStarted, timeout]);
-    assert.equal(release.status().cpu.version, "2.0.0");
+    assert.equal(release.status().cpu.version, "2.0.1");
     assert.deepEqual(calls, ["cpu", "gpu"]);
   } finally {
     finishCpu();
