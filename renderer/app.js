@@ -1223,11 +1223,12 @@ function paintGpuModal() {
   if (host.hidden) { host.innerHTML = ""; return; }
   const target = flow.device.toUpperCase();
   const install = flow.install;
+  const { gpu, parakeet } = state.desk.settings;
   const failed = flow.stage === "error";
   const title = failed ? `Could not switch to ${target}` : install ? "Install Parakeet for GPU?" : `Switch Parakeet to ${target}?`;
   const description = failed ? flow.error : install
-    ? `Download Parakeet and its GPU dependencies. About ${state.desk.settings.gpu.estimatedMinutes} min at 75 Mbps.`
-    : flow.device === "cpu" && state.desk.settings.parakeet.speeds?.cpu?.state === "unavailable"
+    ? `Parakeet model and GPU dependencies, ${(gpu.totalBytes / 1e9).toFixed(1)} GB total. About ${gpu.estimatedMinutes} min to download.`
+    : flow.device === "cpu" && parakeet.speeds?.cpu?.state === "unavailable"
       ? "OpenFlow will download the CPU model for local dictation."
       : `Your next local dictations and voice notes will use ${target}.`;
   const action = failed ? "Try again" : install ? "Install" : "OK";

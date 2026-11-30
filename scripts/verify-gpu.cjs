@@ -35,7 +35,7 @@ app.whenReady().then(async () => {
     let finishInstall, sendGpuProgress, benchmark, paused = false;
     const benchmarkRuns = [];
     const device = { name: "NVIDIA GeForce GTX 1080", memoryMb: 8192, build: "cuda11" };
-    gpu.status = () => ({ available, installed, installing, progress: downloadProgress, checked: true, estimatedMinutes: 8, device, reason: available ? "NVIDIA GeForce GTX 1080 · 8 GB graphics memory" : "No compatible NVIDIA graphics card was found. CPU dictation is available." });
+    gpu.status = () => ({ available, installed, installing, progress: downloadProgress, checked: true, totalBytes: 4_102_000_000, estimatedMinutes: 8, device, reason: available ? "NVIDIA GeForce GTX 1080 · 8 GB graphics memory" : "No compatible NVIDIA graphics card was found. CPU dictation is available." });
     gpu.detect = async () => gpu.status();
     const setPackage = (name, label, receivedBytes) => {
       downloadProgress = { phase: "downloading", activeFiles: [{ name, label, phase: "downloading", receivedBytes, totalBytes: 100 }] };
@@ -100,7 +100,9 @@ app.whenReady().then(async () => {
     await until("!document.querySelector('#parakeet-gpu-notice').hidden");
     assert.match(await js("document.querySelector('#parakeet-gpu-notice').textContent"),/20×.*8 min/);
     await js("document.querySelector('[data-gpu-download]').click()");
-    assert.match(await js("document.querySelector('#gpu-modal').textContent"),/Install Parakeet for GPU.*8 min.*CancelInstall/s);
+    const installDialog = await js("document.querySelector('#gpu-modal').textContent");
+    assert.match(installDialog, /Install Parakeet for GPU.*4\.1 GB total.*8 min.*CancelInstall/s);
+    assert.doesNotMatch(installDialog, /Mbps/i);
     assert.equal(calls.length, 0);
     await js("document.querySelector('[data-gpu-close]').click()");
     assert.equal(calls.length, 0);

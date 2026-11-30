@@ -217,8 +217,9 @@ function install(userData, onProgress = () => {}, options = {}) {
   return installing;
 }
 function status(userData) {
-  const estimatedMinutes = detection.available ? estimateMinutes(totalBytesFor(detection.device.build)) : undefined;
-  return { ...detection, installed: installed(userData), estimatedMinutes, installing: Boolean(installing), progress };
+  const totalBytes = detection.available ? totalBytesFor(detection.device.build) : undefined;
+  const estimatedMinutes = totalBytes ? estimateMinutes(totalBytes) : undefined;
+  return { ...detection, installed: installed(userData), totalBytes, estimatedMinutes, installing: Boolean(installing), progress };
 }
 function cancel() { controller?.abort(new Error("GPU installation paused. You can resume it later.")); }
 module.exports = { detect, status, plan, install, cancel, modelDir, nativeDir, parseDevices, selectDevice, versionAtLeast, archiveMembers, MODEL_FILES, BUILDS };

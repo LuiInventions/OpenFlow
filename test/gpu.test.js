@@ -121,7 +121,9 @@ test("GPU installation downloads one component at a time and stops after a failu
   },{filename});
   await loaded.exports.detect();
   const plan = loaded.exports.plan("isolated-profile");
-  assert.equal(plan.estimatedMinutes, loaded.exports.status("isolated-profile").estimatedMinutes);
+  const status = loaded.exports.status("isolated-profile");
+  assert.equal(plan.estimatedMinutes, status.estimatedMinutes);
+  assert.equal(status.totalBytes, plan.files.reduce((sum, file) => sum + file.expectedBytes, 0));
   assert.ok(plan.estimatedMinutes > 0);
   failAt = 2;
   await assert.rejects(loaded.exports.install("isolated-profile", value=>events.push(value)), /Interrupted download/);
