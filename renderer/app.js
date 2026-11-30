@@ -762,7 +762,7 @@ function processingSpeedsHtml(settings) {
   const model = settings.parakeet || {};
   return `<div class="processing-speeds" data-processing-speeds>${["cpu", "gpu"].map(device => {
     const speed = parakeetSpeed(model, device);
-    return `<span class="processing-speed"><span>${device.toUpperCase()}</span><strong>${speedValueHtml(speed)}</strong></span>`;
+    return `<span class="processing-speed"><span>${device.toUpperCase()}</span><strong data-speed-device="${device}">${speedValueHtml(speed)}</strong></span>`;
   }).join("")}<span class="processing-speed-label">(Speed)</span></div>`;
 }
 
@@ -927,12 +927,12 @@ function paintSpeechNotice(model) {
 
 function paintModelProgress(model) {
   if (!state.desk) return;
-  const previousDevice = state.desk.settings.parakeet?.device;
+  const previousModel = state.desk.settings.parakeet || {};
   state.desk.settings.parakeet = model;
   paintSpeechNotice(model);
   const { sttEngine } = state.desk.settings;
   const card = document.querySelector('[data-stt-select="parakeet"]');
-  if (card && previousDevice !== model.device) card.outerHTML = parakeetCardHtml(sttEngine);
+  if (card && previousModel.device !== model.device) card.outerHTML = parakeetCardHtml(sttEngine);
   else if (card) {
     const status = parakeetCardStatus(model, sttEngine);
     card.querySelectorAll("[data-parakeet-status]").forEach(control => {
@@ -942,9 +942,13 @@ function paintModelProgress(model) {
     });
     card.setAttribute("aria-checked", String(status === "selected"));
     card.querySelector(".engine-normal-view p").textContent = parakeetCardDescription(status);
-    card.querySelector(".engine-metrics").outerHTML = parakeetMetricsHtml(model);
+    const metrics = parakeetMetricsHtml(model);
+    if (metrics !== parakeetMetricsHtml(previousModel)) card.querySelector(".engine-metrics").outerHTML = metrics;
   }
-  document.querySelectorAll("[data-processing-speeds]").forEach(row => { row.outerHTML = processingSpeedsHtml(state.desk.settings); });
+  for (const value of document.querySelectorAll("[data-speed-device]")) {
+    const markup = speedValueHtml(parakeetSpeed(model, value.dataset.speedDevice));
+    if (value.innerHTML !== markup) value.innerHTML = markup;
+  }
   paintGpuSwitch();
 }
 
@@ -1652,6 +1656,12 @@ function paintConfirmModal() {
 }
 
 document.addEventListener("DOMContentLoaded", () => {
+  document.addEventListener("animationstart", event => {
+    if (event.animationName !== "speed-spin") return;
+    // Use the same rotation phase when Settings is rendered again or details reopen.
+    const animation = event.target.getAnimations().find(animation => animation.animationName === "speed-spin");
+    if (animation) animation.startTime = 0;
+  });
   window.openflow?.on?.("gpu-progress", value => {
     if (!state.desk) return;
     state.desk.settings.gpu = value.gpu;

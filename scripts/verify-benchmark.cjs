@@ -66,6 +66,27 @@ app.whenReady().then(async()=>{
    const spinner=await js(`(()=>{const icon=document.querySelector('[data-processing-speeds] .speed-spinner'),style=getComputedStyle(icon),motion=icon.getAnimations()[0];motion.pause();motion.currentTime=0;const first=getComputedStyle(icon).transform;motion.currentTime=200;const next=getComputedStyle(icon).transform;motion.play();return {name:style.animationName,label:icon.getAttribute('aria-label'),text:icon.textContent,width:icon.offsetWidth,height:icon.offsetHeight,rotating:first!==next};})()`);
    assert.deepEqual(spinner,{name:"speed-spin",label:"Measuring speed",text:"",width:12,height:12,rotating:true});
   };
+  const checkSpinnerContinuity=async()=>{
+   const selector=JSON.stringify("[data-processing-speeds] .speed-spinner, .engine-info-view .speed-spinner");
+   const spinners=`[...document.querySelectorAll(${selector})]`;
+   await until(`${spinners}.length===2 && ${spinners}.every(node=>node.getAnimations()[0]?.startTime===0)`);
+   await js(`window.benchmarkSpinners=${spinners}.map(node=>{const animation=node.getAnimations()[0];return {node,animation,time:animation.currentTime};});true`);
+   const model=await js("state.desk.settings.parakeet");
+   const other=model.device==="gpu"?"cpu":"gpu";
+   const updated={...model,speeds:{...model.speeds,[other]:{state:"measured",estimated:false,speedX:42.5}}};
+   for(let receivedBytes=10;receivedBytes<=60;receivedBytes+=10){
+    const progress={phase:"downloading",activeFiles:[{name:"download.whl",label:"Test GPU package",phase:"downloading",receivedBytes,totalBytes:100}]};
+    win.webContents.send("gpu-progress",{gpu:{...gpu.status(),installing:true,progress},parakeet:updated});
+    win.webContents.send("model-install-progress",updated);
+    await pause(30);
+   }
+   await until(`document.querySelector('[data-speed-device=${other}]').textContent==='42,5×'`);
+   assert.equal(await js(`${spinners}.every((node,index)=>{const before=window.benchmarkSpinners[index],animation=node.getAnimations()[0];return node===before.node && animation===before.animation && animation.startTime===0 && animation.currentTime>before.time+60;})`),true);
+   win.webContents.send("gpu-progress",{gpu:gpu.status(),parakeet:model});
+   await until("!state.desk.settings.gpu.installing");
+   await js("delete window.benchmarkSpinners;load()");
+   await until(`${spinners}.length===2 && ${spinners}.every(node=>node.getAnimations()[0]?.startTime===0)`);
+  };
   const openTab=async view=>{
    await js("document.querySelector('[data-nav="+view+"]').click();true");
    await until("document.querySelector('main').dataset.view==='"+view+"'");
@@ -171,6 +192,7 @@ app.whenReady().then(async()=>{
   api.syncEngine();assert.equal(backgroundStarts,0,"scheduled engine warm-up must not cancel the immediate benchmark");
   assert.doesNotMatch(await js("document.querySelector('[data-processing-speeds]').textContent"),/Measuring/);
   assert.equal(await js("document.querySelector('.engine-info-view .speed-spinner').textContent"),"");
+  await checkSpinnerContinuity();
   await checkSpinner();
   await js("new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))");
   fs.writeFileSync(path.join(evidence,"measuring-cpu.png"),(await win.webContents.capturePage()).toPNG());
@@ -247,6 +269,7 @@ app.whenReady().then(async()=>{
   assert.equal(pending,activeMeasurement);
   assert.equal(paused,false);
   await js("load()");
+  await checkSpinnerContinuity();
   await checkSpinner();
   await win.webContents.debugger.sendCommand("Emulation.setEmulatedMedia",{features:[{name:"prefers-reduced-motion",value:"reduce"}]});
   assert.equal(await js("getComputedStyle(document.querySelector('[data-processing-speeds] .speed-spinner')).animationName"),"none");
@@ -319,7 +342,7 @@ app.whenReady().then(async()=>{
    assert.equal(await js("getComputedStyle(document.querySelector('.gpu-model-tooltip')).visibility"),"hidden");
   }
   await api.stop();win.destroy();
-  console.log(JSON.stringify({verified:true,automaticStartup:true,pausedForUser:true,cpuAndGpuMedian:true,deviceSwitchPreservesMeasurement:true,cache:true,noHistory:true,unsavedInputPreserved:true,spinnerCpuAndGpu:true,reducedMotion:true,apiKeyNoticeWaitsForGpu:true,apiKeyNoticeReturnsAfterLaterGpuCheck:true,dismissalPersists:true,calls}));
+  console.log(JSON.stringify({verified:true,automaticStartup:true,pausedForUser:true,cpuAndGpuMedian:true,deviceSwitchPreservesMeasurement:true,cache:true,noHistory:true,unsavedInputPreserved:true,spinnerCpuAndGpu:true,spinnerContinuityDuringDownloads:true,reducedMotion:true,apiKeyNoticeWaitsForGpu:true,apiKeyNoticeReturnsAfterLaterGpuCheck:true,dismissalPersists:true,calls}));
   app.exit(0);
  }catch(error){console.error(error);await api?.stop();if(win&&!win.isDestroyed())win.destroy();app.exit(1);}
 });
