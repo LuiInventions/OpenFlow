@@ -1110,6 +1110,15 @@ h1 {
   pointer-events: none;
 }
 
+.engine-option[data-stt-select="parakeet"][aria-disabled="true"] {
+  opacity: 1;
+  filter: none;
+}
+
+.engine-option[data-stt-select="parakeet"][aria-disabled="true"] .engine-actions button {
+  pointer-events: auto;
+}
+
 .engine-option[aria-checked="true"] {
   background: var(--surface);
   border-color: var(--fg);

@@ -17,7 +17,7 @@ app.whenReady().then(async () => {
         for (const installed of [true, false]) {
           const result = await win.webContents.executeJavaScript(`(() => {
             document.documentElement.dataset.theme = ${JSON.stringify(theme)};
-            state.desk = { settings: { parakeet: { installed: ${installed} }, textImprovementModels: [], bubbleElements: ['voice'], voiceNoteButton: false }, commands: [] };
+            state.desk = { settings: { theme: ${JSON.stringify(theme)}, parakeet: { installed: ${installed} }, textImprovementModels: [], bubbleElements: ['voice'], voiceNoteButton: false }, commands: [] };
             document.querySelector('#view').innerHTML = settingsHtml();
             const cards = [...document.querySelectorAll('.engine-option')].map(card => {
               const r = card.getBoundingClientRect(), label = card.querySelector('.engine-multilingual').getBoundingClientRect();
@@ -27,7 +27,10 @@ app.whenReady().then(async () => {
               const icon = item.querySelector('.elem-single, .elem-vnote');
               return {round:getComputedStyle(icon).borderRadius, background:getComputedStyle(item).backgroundColor, color:getComputedStyle(icon).color, icons:item.querySelectorAll('svg').length, text:item.textContent.trim(), plus:item.querySelector('.elem-plus-btn') !== null, draggable:item.draggable};
             });
-            return { cards, removed, speeds:[...document.querySelectorAll(".engine-metric-row:last-child strong")].map(el=>el.textContent), speedBars:[...document.querySelectorAll(".engine-metric-row:last-child .engine-bar-fill")].map(el=>el.style.width) };
+            const themeSwitch = document.querySelector('[data-theme-toggle]');
+            const styleToggle = { checked: themeSwitch.getAttribute('aria-checked'), track: getComputedStyle(themeSwitch).backgroundColor,
+              thumb: getComputedStyle(themeSwitch.querySelector('.switch-thumb')).backgroundColor };
+            return { cards, removed, styleToggle, speeds:[...document.querySelectorAll(".engine-metric-row:last-child strong")].map(el=>el.textContent), speedBars:[...document.querySelectorAll(".engine-metric-row:last-child .engine-bar-fill")].map(el=>el.style.width) };
           })()`);
           for (const card of result.cards) {
             assert.ok(!card.overflow, JSON.stringify({width,theme,installed,card}));
@@ -36,6 +39,7 @@ app.whenReady().then(async () => {
           }
           assert.deepEqual(result.speeds,["5–35×","26,0\u00d7"]);
           assert.deepEqual(result.speedBars,["30%","26%"]);
+          assert.deepEqual(result.styleToggle,{checked:String(theme==="dark"),track:"rgb(0, 0, 0)",thumb:"rgb(255, 255, 255)"});
           assert.equal(result.removed.length, 4);
           for (const item of result.removed) {
             assert.equal(item.round, "50%");

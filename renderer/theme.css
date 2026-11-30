@@ -63,6 +63,8 @@
 :root[data-theme="dark"] .notes-fab:hover { background: var(--vast-800); }
 :root[data-theme="dark"] .switch-btn[aria-checked="true"] .switch-thumb,
 :root[data-theme="dark"] .switch-btn[data-dictation-mode-toggle] .switch-thumb { background: var(--bg); }
+:root[data-theme] .switch-btn[data-theme-toggle] { background: #000; border-color: #000; }
+:root[data-theme] .switch-btn[data-theme-toggle] .switch-thumb { background: #fff; }
 :root[data-theme="dark"] .note-voice-btn,
 :root[data-theme="dark"] .note-rail .note-voice-btn,
 :root[data-theme="dark"] .note-bubble-foot .note-voice-btn,
@@ -96,6 +98,7 @@
 /* CPU and GPU share one appearance within each theme. */
 :root[data-theme="light"] .gpu-switch-row .switch-btn[data-gpu-toggle] { background: #000; border-color: #000; }
 :root[data-theme="light"] .gpu-switch-row .switch-btn[data-gpu-toggle]:disabled { opacity: 1; }
+:root[data-theme="light"] .gpu-switch-row[data-cloud-stt] .switch-btn[data-gpu-toggle]:disabled { opacity: .4; }
 :root[data-theme="light"] .gpu-switch-row .switch-btn[data-gpu-toggle] .switch-thumb { background: #fff; }
 :root[data-theme="dark"] .gpu-switch-row .switch-btn[data-gpu-toggle] { background: #f0f2ec; border-color: #c3c7be; }
 :root[data-theme="dark"] .gpu-switch-row .switch-btn[data-gpu-toggle] .switch-thumb { background: #1b1d19; }

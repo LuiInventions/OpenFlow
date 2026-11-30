@@ -319,8 +319,9 @@ function measureSpeed(target, userDataPath, onProgress) {
 }
 
 function configureDevice(value) { if (!recognizer && !loadPromise) device = value === "gpu" ? "gpu" : "cpu"; }
-async function switchDevice(next, userDataPath) {
+async function switchDevice(next, userDataPath, shouldLoad = () => true) {
   await pauseBenchmark();
+  if (!shouldLoad()) return false;
   if (!["cpu", "gpu"].includes(next)) throw new Error("Invalid speech device.");
   if (switching || activeTranscriptions || installPromise) throw new Error("Please finish the current dictation or model download before switching devices.");
   if (next === device && engineState === "ready") return;
@@ -329,11 +330,17 @@ async function switchDevice(next, userDataPath) {
   const previous = device;
   try {
     await stopBackground();
+    if (!shouldLoad()) return false;
     device = next;
     await startBackground(userDataPath);
+    if (shouldLoad()) return true;
+    await stopBackground();
+    device = previous;
+    return false;
   } catch (error) {
     await stopBackground();
     device = previous;
+    if (!shouldLoad()) return false;
     await startBackground(userDataPath).catch(() => {});
     throw error;
   } finally { switching = false; }
@@ -530,10 +537,11 @@ function startBackground(userDataPath) {
     return Promise.resolve(recognizer);
   }
 
+  const loadingGeneration = generation;
   loadPromise = Promise.resolve().then(async () => {
-    const loadingGeneration = generation;
     let host;
     try {
+      if (generation !== loadingGeneration) throw new Error("Speech engine load cancelled.");
       lastError = "";
       if (device === "cpu" && !isModelInstalled(userDataPath)) throw new Error("Download Parakeet v3 in Settings or use an API key.");
       if (device === "gpu" && !gpu.status(userDataPath).installed) throw new Error("Install GPU support in Settings first.");
@@ -550,9 +558,11 @@ function startBackground(userDataPath) {
       return recognizer;
     } catch (error) {
       if (host) await host.stop();
-      if (recognizer === host) recognizer = null;
-      lastError = error instanceof Error ? error.message : String(error);
-      engineState = "error";
+      if (generation === loadingGeneration) {
+        if (recognizer === host) recognizer = null;
+        lastError = error instanceof Error ? error.message : String(error);
+        engineState = "error";
+      }
       throw error;
     } finally {
       if (generation === loadingGeneration) loadPromise = null;
@@ -595,10 +605,12 @@ async function transcribeWav(wavBuffer, userDataPath) {
 function getStatus(userDataPath) {
   const dir = activeModelDir || resolveModelDir(userDataPath);
   const card = device === "gpu" ? gpu.status(userDataPath) : null;
+  const cpuInstalled = card ? isModelInstalled(userDataPath) : dirHasModel(dir);
   return {
     model: MODEL_ID,
     totalBytes: device === "gpu" ? gpu.MODEL_FILES.reduce((sum, file) => sum + file.expectedBytes, 0) : TOTAL_EXPECTED_BYTES,
-    installed: card ? card.installed : dirHasModel(dir),
+    installed: card ? card.installed : cpuInstalled,
+    cpuInstalled,
     device,
     deviceName: card ? card.device?.name : cpuInfo[0]?.model,
     switching,

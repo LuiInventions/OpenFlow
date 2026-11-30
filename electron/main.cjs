@@ -82,19 +82,24 @@ function gpuSetupStatus(userData) {
 function speechInUse() {
   return dictating || pendingCaptures.size > 0 || speechSessions.size > 0;
 }
+function localSttSelected() {
+  return store?.getSettings().sttEngine !== "openai";
+}
 function prioritizeDictation() {
+  if (!localSttSelected()) return;
   const paused = parakeet.pauseBenchmark();
-  if (!paused || store.getSettings().sttEngine === "openai") return;
+  if (!paused) return;
   // Load the selected engine as soon as measuring releases it, while recording
   // is still in progress.
   paused.then(() => {
-    if (!quitting && speechInUse() && store.getSettings().sttEngine !== "openai") {
+    if (!quitting && speechInUse() && localSttSelected()) {
       return parakeet.startBackground(app.getPath("userData"));
     }
   }).catch(() => {});
 }
 function resumeSpeedCheck() {
   if (quitting || speechInUse() || deviceOperation) return;
+  if (!localSttSelected()) return syncSttEngine();
   parakeet.resumeBenchmark();
   speedBenchmark?.schedule(0);
 }
@@ -124,6 +129,7 @@ function setupSpeedChecks() {
   }
   speedBenchmark = createSpeechBenchmark({
     userData, version: require("../package.json").version, installation,
+    enabled: localSttSelected,
     identity: target => parakeet.speedIdentity(target, userData),
     available: () => { const card = gpu.status(userData); return { cpu: parakeet.isModelInstalled(userData), gpu: card.available && card.installed }; },
     isBusy: busy, cancel: () => parakeet.cancelBenchmark(),
@@ -320,19 +326,22 @@ function isFirstDeskLaunch() {
 }
 
 function syncSttEngine(allowPausedBenchmark = false) {
-  if (!store || process.env.OPENFLOW_SMOKE === "1") return;
-  const settings = store.getSettings();
+  if (!store) return;
+  if (!localSttSelected()) {
+    // Let existing local recordings finish before releasing their worker.
+    return Promise.all([speedBenchmark?.interrupt(), !speechInUse() && parakeet.stopBackground()]);
+  }
+  if (process.env.OPENFLOW_SMOKE === "1") return;
   const userData = app.getPath("userData");
   const model = parakeet.getStatus(userData);
   if (deviceOperation || (!allowPausedBenchmark && model.benchmarking)) return;
-  if (settings.sttEngine === "openai") {
-    parakeet.stopBackground();
-  } else if (model.installed) {
+  if (model.installed) {
     return parakeet.startBackground(userData).then(() => {
       if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("model-install-progress", speechModelStatus());
     }).catch(async () => {
       // An interrupted startup load must not undo a device switch.
-      if (!deviceOperation && model.device === "gpu" && parakeet.getStatus(userData).device === "gpu") {
+      const current = parakeet.getStatus(userData);
+      if (localSttSelected() && !deviceOperation && model.device === "gpu" && current.device === "gpu" && current.state === "error") {
         await parakeet.stopBackground();
         parakeet.configureDevice("cpu");
         store.updateSettings({ parakeetDevice: "cpu" });
@@ -344,10 +353,10 @@ function syncSttEngine(allowPausedBenchmark = false) {
 }
 
 function warmSttAtStartup() {
-  if (deviceOperation) return;
+  if (deviceOperation || !localSttSelected()) return;
   const model = parakeet.getStatus(app.getPath("userData"));
   if (!model.benchmarking) return syncSttEngine();
-  if (store.getSettings().sttEngine === "openai" || !model.installed || model.state === "ready") return;
+  if (!model.installed || model.state === "ready") return;
   if (model.benchmarking === "gpu" && model.device === "gpu") return;
   // Preserve the ordinary startup warm-up even if a separate benchmark is
   // running. Pause its native work for the duration of model initialization.
@@ -725,10 +734,10 @@ function beginModelDownload() {
   };
   if (!deviceOperation && !parakeet.getStatus(userData).downloading) {
     parakeet.ensureModelFiles(userData, deliver, { fetchImpl: apiFetch }).then(() => {
-      // A finished download selects the offline model.
-      if (store) store.updateSettings({ sttEngine: "parakeet" });
-      syncSttEngine();
-      speedBenchmark?.schedule(0);
+      if (localSttSelected()) {
+        syncSttEngine();
+        speedBenchmark?.schedule(0);
+      }
       applyFloatingBubbleState();
       refreshDesk();
     }).catch(() => { refreshDesk(); });
@@ -1560,6 +1569,7 @@ const actions = {
   },
   "parakeet.device.switch": async payload => {
     if (payload?.confirmed !== true || !["cpu", "gpu"].includes(payload.device)) throw new Error("Please confirm the device switch first.");
+    if (!localSttSelected()) throw new Error("Select Parakeet v3 before switching devices.");
     const userData = app.getPath("userData");
     const installing = payload.device === "gpu" && payload.install === true && !gpu.status(userData).installed;
     if (deviceOperation || gpuSetupActive || (!installing && (speechInUse() || parakeet.getStatus(userData).downloading))) {
@@ -1587,7 +1597,7 @@ const actions = {
           deliver();
           // Only device activation needs the speech engine. Keep CPU downloads
           // and measurements running throughout the GPU package transfer.
-          while (!quitting && (speechInUse() || parakeet.getStatus(userData).downloading)) {
+          while (!quitting && localSttSelected() && (speechInUse() || parakeet.getStatus(userData).downloading)) {
             await new Promise(resolve => setTimeout(resolve, 200));
           }
           if (quitting) return;
@@ -1595,13 +1605,13 @@ const actions = {
         }
       }
       await parakeet.pauseBenchmark();
-      if (payload.device === "cpu" && !parakeet.isModelInstalled(userData)) {
+      if (localSttSelected() && payload.device === "cpu" && !parakeet.isModelInstalled(userData)) {
         await parakeet.ensureModelFiles(userData, deliver, { fetchImpl: apiFetch });
       }
       deliver();
-      await parakeet.switchDevice(payload.device, userData);
-      store.updateSettings({ parakeetDevice: payload.device });
-      if (store.getSettings().sttEngine === "openai") await parakeet.stopBackground();
+      if (localSttSelected() && await parakeet.switchDevice(payload.device, userData, localSttSelected) !== false && localSttSelected()) {
+        store.updateSettings({ parakeetDevice: payload.device });
+      }
     } finally { deviceOperation = false; gpuSetupActive = false; deliver(); resumeSpeedCheck(); }
     return { settings: publicSettings() };
   },
@@ -1625,6 +1635,10 @@ const actions = {
     if (payload && Object.prototype.hasOwnProperty.call(payload, "noteImproveModel")) patch.noteImproveModel = normalizeOpenAIModel(payload.noteImproveModel);
     if (payload && (payload.sttEngine === "parakeet" || payload.sttEngine === "openai")) {
       if (payload.sttEngine === "openai" && !ensureApiKeyStatus().ready()) throw new Error("Save a valid API key before selecting gpt-transcribe.");
+      if (payload.sttEngine === "parakeet") {
+        const userData = app.getPath("userData");
+        if (parakeet.getStatus(userData).downloading || !parakeet.isModelInstalled(userData)) throw new Error("Finish downloading the Parakeet CPU model before selecting Parakeet v3.");
+      }
       patch.sttEngine = payload.sttEngine;
     }
     const validShortcuts = ["ctrl+win", "ctrl+space", "ctrl+alt", "custom"];
@@ -1704,10 +1718,14 @@ const actions = {
     if (!cleanupActive(store.getSettings()) || previousCleanupMode !== store.getSettings().dictationCleanupMode || !ensureApiKeyStatus().ready()) {
       if (dictationCleanup) dictationCleanup.cancel();
     }
+    if (patch.sttEngine === "openai") await syncSttEngine();
+    else if (patch.sttEngine === "parakeet") {
+      syncSttEngine();
+      speedBenchmark?.schedule(0);
+    }
     const changed = Object.keys(patch);
     if (!changed.length || changed.some(key => !["bubbleElements", "voiceNoteButton", "floatingBubble"].includes(key))) refreshDesk();
     if (patch.dictationShortcut || patch.customShortcut) syncChordShortcut(chordSpec(store.getSettings()));
-    if (patch.sttEngine) syncSttEngine();
     applyFloatingBubbleState();
     return { settings: publicSettings(), hotkeyRegistered: true };
   },

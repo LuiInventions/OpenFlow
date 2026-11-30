@@ -669,9 +669,14 @@ function sttInfoIcon(active) {
   return `<svg width="9" height="9" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><circle cx="8" cy="3.5" r="1.5"/><rect x="6.5" y="7" width="3" height="6" rx="1"/></svg>`;
 }
 
+function hasParakeetCpuModel(model) {
+  return model.cpuInstalled ?? model.installed;
+}
+
 function parakeetCardStatus(model, sttEngine) {
-  if (model.installed) return sttEngine === "parakeet" ? "selected" : "available";
-  return model.downloading || state.modelDownloadStarting ? "downloading" : "download";
+  if (model.downloading || state.modelDownloadStarting) return "downloading";
+  if (!hasParakeetCpuModel(model)) return "download";
+  return sttEngine === "parakeet" ? "selected" : "available";
 }
 
 function parakeetCardStatusHtml(status) {
@@ -683,7 +688,7 @@ function parakeetCardStatusHtml(status) {
 
 async function startParakeetDownload() {
   const model = state.desk?.settings?.parakeet;
-  if (!model || model.installed || model.downloading || state.modelDownloadStarting) return;
+  if (!model || hasParakeetCpuModel(model) || model.downloading || state.modelDownloadStarting) return;
   state.modelDownloadStarting = true;
   paintModelProgress(model);
   try {
@@ -773,9 +778,10 @@ function engineLanguageHtml() {
 function parakeetCardHtml(sttEngine) {
   const model = state.desk?.settings?.parakeet || {};
   const status = parakeetCardStatus(model, sttEngine);
+  const disabled = status === "download" || status === "downloading";
   const isPinned = Boolean(state.sttInfoParakeet);
   const controls = active => `<div class="engine-actions"><span class="engine-model-status" data-parakeet-status="${status}">${parakeetCardStatusHtml(status)}</span><button type="button" class="engine-info-btn${active ? " active" : ""}" data-stt-info="parakeet" title="${active ? "Close details" : "Model details"}" aria-label="${active ? "Close details" : "Model details"}">${sttInfoIcon(active)}</button></div>`;
-  return `<div role="radio" tabindex="0" class="engine-option${isPinned ? " is-pinned" : ""}" data-stt-select="parakeet" aria-checked="${status === "selected"}"><div class="engine-normal-view"><div class="engine-head"><strong>Parakeet v3 <span class="engine-subtitle">(Open-Source)</span></strong>${controls(false)}</div><p>${parakeetCardDescription(status)}</p>${engineLanguageHtml()}</div><div class="engine-info-view"><div class="engine-info-head"><div class="engine-info-meta"><strong class="engine-info-title">Parakeet v3</strong><span class="engine-info-tagline">${model.device === "gpu" ? "On your GPU · 2.4 GB" : "On your CPU · 640 MB"}</span></div>${controls(true)}</div>${parakeetMetricsHtml(model)}</div></div>`;
+  return `<div role="radio" tabindex="${disabled ? "-1" : "0"}" class="engine-option${isPinned ? " is-pinned" : ""}" data-stt-select="parakeet" aria-disabled="${disabled}" aria-checked="${status === "selected"}"><div class="engine-normal-view"><div class="engine-head"><strong>Parakeet v3 <span class="engine-subtitle">(Open-Source)</span></strong>${controls(false)}</div><p>${parakeetCardDescription(status)}</p>${engineLanguageHtml()}</div><div class="engine-info-view"><div class="engine-info-head"><div class="engine-info-meta"><strong class="engine-info-title">Parakeet v3</strong><span class="engine-info-tagline">${model.device === "gpu" ? "On your GPU · 2.4 GB" : "On your CPU · 640 MB"}</span></div>${controls(true)}</div>${parakeetMetricsHtml(model)}</div></div>`;
 }
 
 function parakeetCardDescription(status) {
@@ -832,7 +838,7 @@ function paintSetupNotices(model, downloading) {
   const speechNoticeVisible = downloading || ["cpu", "gpu"].some(target => model?.speeds?.[target]?.state === "measuring");
   const hasRoom = !(gpuNoticeVisible && (speechNoticeVisible || !document.querySelector("#benchmark-notice").hidden));
   const notice = document.querySelector("#parakeet-notice");
-  const showParakeet = Boolean(model && !model.installed && !downloading && hasRoom && canShow("parakeet"));
+  const showParakeet = Boolean(model && !hasParakeetCpuModel(model) && !downloading && hasRoom && canShow("parakeet"));
   if (showParakeet) {
     const paused = Boolean(model.progress?.error);
     const label = paused ? "Parakeet v3 download paused." : "Download Parakeet v3 for offline dictation.";
@@ -850,7 +856,7 @@ function paintSetupNotices(model, downloading) {
   setSetupNoticeVisible(document.querySelector("#api-key-notice"), "apiKey",
     Boolean(model?.installed && (cpuMeasured || gpuOnly) && !gpuInProgress && !waitForGpuCheck && !apiKeyResolved && hasRoom && canShow("apiKey")));
   const gpuNotice = document.querySelector("#parakeet-gpu-notice");
-  const suggestGpu = Boolean(hasCompatibleGpu(gpu) && gpu.totalBytes > 0 && !gpu.installed && !gpuNoticeVisible && cpuMeasured && apiKeyResolved && canShow("parakeetGpu"));
+  const suggestGpu = Boolean(settings.sttEngine !== "openai" && hasCompatibleGpu(gpu) && gpu.totalBytes > 0 && !gpu.installed && !gpuNoticeVisible && cpuMeasured && apiKeyResolved && canShow("parakeetGpu"));
   if (suggestGpu) {
     const message = gpuNotice.querySelector("[role=status]");
     const label = `${GPU_SETUP_SPEED} ${gpuDownloadSize(gpu.totalBytes)}.`;
@@ -935,6 +941,9 @@ function paintModelProgress(model) {
   if (card && previousModel.device !== model.device) card.outerHTML = parakeetCardHtml(sttEngine);
   else if (card) {
     const status = parakeetCardStatus(model, sttEngine);
+    const disabled = status === "download" || status === "downloading";
+    card.tabIndex = disabled ? -1 : 0;
+    card.setAttribute("aria-disabled", String(disabled));
     card.querySelectorAll("[data-parakeet-status]").forEach(control => {
       if (control.dataset.parakeetStatus === status) return;
       control.dataset.parakeetStatus = status;
@@ -1157,6 +1166,10 @@ async function retryApiKey() {
 }
 
 function gpuSwitchState(settings) {
+  if (settings.sttEngine === "openai") {
+    const reason = "Select Parakeet v3 to switch between CPU and GPU.";
+    return { disabled: true, help: reason, reason };
+  }
   const gpu = settings.gpu || {};
   const supported = hasCompatibleGpu(gpu);
   const firstInstall = settings.parakeetDevice !== "gpu" && supported && !gpu.installed;
@@ -1173,7 +1186,7 @@ function gpuSwitchState(settings) {
 function gpuSwitchHtml(settings) {
   const active = settings.parakeetDevice === "gpu";
   const { disabled, help, reason } = gpuSwitchState(settings);
-  return `<div class="mode-toggle-card improvement-switch-row gpu-switch-row"><div class="gpu-model-info"><button type="button" class="engine-info-btn" aria-label="GPU requirements" aria-describedby="parakeet-gpu-requirements">${sttInfoIcon(false)}</button><div class="gpu-model-tooltip" id="parakeet-gpu-requirements" role="tooltip">A compatible NVIDIA graphics card is required to run Parakeet on your GPU.</div></div><div class="improvement-switch-copy mode-toggle-copy"><div class="improvement-switch-heading"><strong>Parakeet Models</strong></div><p id="gpu-device-help">${help}</p></div><div class="mode-slider-wrap"><span class="mode-slider-label${!active ? " active" : ""}">CPU</span><button type="button" class="switch-btn" role="switch" data-gpu-toggle${reason ? ` title="${esc(reason)}"` : ""} aria-label="Use GPU for Parakeet" aria-describedby="gpu-device-help" aria-checked="${active}"${disabled ? " disabled" : ""}><span class="switch-thumb"></span></button><span class="mode-slider-label${active ? " active" : ""}">GPU</span></div>${processingSpeedsHtml(settings)}</div>`;
+  return `<div class="mode-toggle-card improvement-switch-row gpu-switch-row"${settings.sttEngine === "openai" ? " data-cloud-stt" : ""}><div class="gpu-model-info"><button type="button" class="engine-info-btn" aria-label="GPU requirements" aria-describedby="parakeet-gpu-requirements">${sttInfoIcon(false)}</button><div class="gpu-model-tooltip" id="parakeet-gpu-requirements" role="tooltip">A compatible NVIDIA graphics card is required to run Parakeet on your GPU.</div></div><div class="improvement-switch-copy mode-toggle-copy"><div class="improvement-switch-heading"><strong>Parakeet Models</strong></div><p id="gpu-device-help">${help}</p></div><div class="mode-slider-wrap"><span class="mode-slider-label${!active ? " active" : ""}">CPU</span><button type="button" class="switch-btn" role="switch" data-gpu-toggle${reason ? ` title="${esc(reason)}"` : ""} aria-label="Use GPU for Parakeet" aria-describedby="gpu-device-help" aria-checked="${active}"${disabled ? " disabled" : ""}><span class="switch-thumb"></span></button><span class="mode-slider-label${active ? " active" : ""}">GPU</span></div>${processingSpeedsHtml(settings)}</div>`;
 }
 
 function paintGpuSwitch() {
@@ -1181,6 +1194,7 @@ function paintGpuSwitch() {
   const settings = state.desk.settings;
   // Patch the mounted controls so progress cannot discard an unsaved API key.
   document.querySelectorAll(".gpu-switch-row").forEach(row => {
+    row.toggleAttribute("data-cloud-stt", settings.sttEngine === "openai");
     const toggle = row.querySelector("[data-gpu-toggle]");
     const control = gpuSwitchState(settings);
     if (toggle) {
@@ -1257,6 +1271,7 @@ function paintGpuModal() {
 
 function openGpuModal(trigger) {
   const settings = state.desk.settings;
+  if (settings.sttEngine === "openai") return;
   const device = settings.parakeetDevice === "gpu" ? "cpu" : "gpu";
   if (device === "gpu" && !hasCompatibleGpu(settings.gpu)) return;
   state.gpuFlow = { stage: "confirm", device, install: device === "gpu" && !settings.gpu.installed, trigger };
@@ -1630,11 +1645,8 @@ function paintConfirmModal() {
     const label = state.confirmSttEngine === "openai"
       ? "gpt-transcribe"
       : "Parakeet v3 (Open-Source, Local)";
-    const model = state.desk?.settings?.parakeet || {};
-    const download = state.confirmSttEngine === "parakeet" && !model.installed;
-    const note = download ? (model.downloading ? " The offline model is still downloading." : " This downloads the free offline model (640 MB) in the background.") : "";
     host.hidden = false;
-    host.innerHTML = `<div class="onboarding-card" role="dialog" aria-modal="true"><div><h2>Switch Speech-to-Text Model?</h2><p class="sub">Use <strong>${esc(label)}</strong> for all dictation sessions?${note}</p></div><div class="onboarding-actions"><button type="button" class="btn-secondary" data-confirm-cancel>Cancel</button><button type="button" class="btn-primary" data-confirm-stt-ok>${download && !model.downloading ? "Download &amp; switch" : "OK"}</button></div></div>`;
+    host.innerHTML = `<div class="onboarding-card" role="dialog" aria-modal="true"><div><h2>Switch Speech-to-Text Model?</h2><p class="sub">Use <strong>${esc(label)}</strong> for all dictation sessions?</p></div><div class="onboarding-actions"><button type="button" class="btn-secondary" data-confirm-cancel>Cancel</button><button type="button" class="btn-primary" data-confirm-stt-ok>OK</button></div></div>`;
     return;
   }
   if (state.confirmDeleteCommandId) {
@@ -2116,10 +2128,10 @@ document.addEventListener("DOMContentLoaded", () => {
     if (event.target.closest("[data-confirm-stt-ok]") && state.confirmSttEngine) {
       const nextEngine = state.confirmSttEngine;
       state.confirmSttEngine = null;
+      paintConfirmModal();
+      if (nextEngine === "parakeet" && !["selected", "available"].includes(parakeetCardStatus(state.desk.settings.parakeet))) return;
       await window.openflow.dispatch("settings.save", { sttEngine: nextEngine });
       if (nextEngine === "parakeet") state.askKey = false;
-      const model = state.desk?.settings?.parakeet || {};
-      if (nextEngine === "parakeet" && !model.installed) await startParakeetDownload();
       await load();
       return;
     }

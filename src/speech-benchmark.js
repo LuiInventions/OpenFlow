@@ -4,7 +4,7 @@ const path = require("node:path");
 
 const { METHOD, median, validResult } = require("./benchmark-statistics");
 
-function createSpeechBenchmark({ userData, version, installation, identity, available, isBusy, run, cancel, onChange = () => {}, onIdle = () => {}, delayMs = 0, retryMs = 1000 }) {
+function createSpeechBenchmark({ userData, version, installation, identity, available, isBusy, run, cancel, enabled = () => true, onChange = () => {}, onIdle = () => {}, delayMs = 0, retryMs = 1000 }) {
   const cacheFile = path.join(userData, "speech-speed.json");
   let cache = {}, timer, running = null, closed = false, interrupted = false;
   const states = {};
@@ -40,7 +40,7 @@ function createSpeechBenchmark({ userData, version, installation, identity, avai
     return result;
   }
   function schedule(delay = delayMs) {
-    if (closed || running || (timer && delay !== 0)) return;
+    if (closed || !enabled() || running || (timer && delay !== 0)) return;
     clearTimeout(timer);
     timer = setTimeout(() => { timer = null; tick().catch(() => schedule(retryMs)); }, delay);
     timer.unref?.();
@@ -48,7 +48,7 @@ function createSpeechBenchmark({ userData, version, installation, identity, avai
   async function tick() {
     // If only the GPU files are present, wait for the CPU model so the first
     // measurement on this version still runs in CPU, GPU order.
-    if (closed || running || !available().cpu) return;
+    if (closed || !enabled() || running || !available().cpu) return;
     if (isBusy()) { schedule(retryMs); return; }
     const needs = device => {
       if (!available()[device]) return false;
@@ -92,8 +92,10 @@ function createSpeechBenchmark({ userData, version, installation, identity, avai
         if (states[next] === "measuring") states[next] = "pending";
         running = null;
         notify();
-        if (!closed && available().cpu && ["cpu", "gpu"].some(needs)) schedule(0);
-        else if (!closed) { try { Promise.resolve(onIdle()).catch(() => {}); } catch {} }
+        if (!closed && enabled()) {
+          if (available().cpu && ["cpu", "gpu"].some(needs)) schedule(0);
+          else { try { Promise.resolve(onIdle()).catch(() => {}); } catch {} }
+        }
       }
     })();
     await task.promise;
