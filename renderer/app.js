@@ -710,7 +710,7 @@ function referenceAccuracyRows(engine) {
 
 function parakeetSpeed(model, device) {
   const result = model.speeds?.[device];
-  if (result?.state === "measuring") return { label: "Measuring", measuring: true, bar: 0, hint: "Local speed check in progress. Your recordings take priority." };
+  if (result?.state === "measuring") return { measuring: true, bar: 0, hint: "Local speed check in progress. Your recordings take priority." };
   if (result?.state === "measured" && result.estimated === false && Number.isFinite(result.speedX) && result.speedX > 0) {
     return { label: speedLabel(result.speedX), bar: speedBarPercent(result.speedX), hint: "Verified on this PC: median of repeated measurements for 10, 30 and 60 second speech files across two consistent blocks. Timed inside the speech worker; loading and warm-up excluded. Speed bars use a 100× real-time scale." };
   }
@@ -721,7 +721,7 @@ function parakeetSpeed(model, device) {
 }
 
 function speedValueHtml(speed) {
-  return speed.measuring ? '<span class="speed-measuring">Measuring<span class="speed-measuring-dots" aria-hidden="true"><span>.</span><span>.</span><span>.</span></span></span>' : speed.label;
+  return speed.measuring ? '<span class="speed-spinner" role="status" aria-label="Measuring speed"></span>' : speed.label;
 }
 
 function parakeetMetricsHtml(model) {

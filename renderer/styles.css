@@ -2544,13 +2544,21 @@ body:has(#gpu-modal:not([hidden])) main { overflow-y: hidden; }
 .processing-speed + .processing-speed { padding-left: 10px; border-left: 1px solid var(--line); }
 .processing-speed strong { color: var(--fg); font-weight: 700; font-variant-numeric: tabular-nums; }
 .processing-speeds .processing-speed-label { font-size: 10.5px; font-weight: 500; white-space: nowrap; }
-.speed-measuring { white-space: nowrap; }
-.speed-measuring-dots { display: inline-flex; margin-left: 1px; }
-.speed-measuring-dots > span { display: inline-block; animation: speed-dot-bob 1.2s ease-in-out infinite; }
-.speed-measuring-dots > span:nth-child(2) { animation-delay: .14s; }
-.speed-measuring-dots > span:nth-child(3) { animation-delay: .28s; }
-@keyframes speed-dot-bob { 0%, 60%, 100% { transform: translateY(0); } 30% { transform: translateY(-2px); } }
-@media (prefers-reduced-motion: reduce) { .speed-measuring-dots > span { animation: none; } }
+.speed-spinner {
+  display: inline-block;
+  box-sizing: border-box;
+  width: 12px;
+  height: 12px;
+  border: 2px solid var(--line);
+  border-top-color: currentColor;
+  border-right-color: currentColor;
+  border-radius: 50%;
+  vertical-align: -2px;
+  animation: speed-spin .8s linear infinite;
+}
+
+@keyframes speed-spin { to { transform: rotate(1turn); } }
+@media (prefers-reduced-motion: reduce) { .speed-spinner { animation: none; } }
 .gpu-package-list { margin: 0; padding: 0; list-style: none; font-size: 13px; }
 .gpu-package-list li { display: flex; justify-content: space-between; gap: 18px; padding: 9px 0; border-bottom: 1px solid rgba(128,128,128,.18); }
 .gpu-package-list span { white-space: nowrap; opacity: .65; }

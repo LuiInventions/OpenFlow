@@ -5,14 +5,15 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const Module = require("node:module");
+const { result: measuredResult } = require("../test/helpers/speed-result.cjs");
 const root = path.resolve(__dirname, "..");
 const evidence = path.join(root, ".cache", "gpu-verification");
 fs.mkdirSync(evidence, { recursive: true });
-app.setPath("userData", path.join(evidence, "profile"));
+app.setPath("userData", fs.mkdtempSync(path.join(evidence, "profile-")));
 process.env.OPENFLOW_SMOKE = "1";
 const pause = ms => new Promise(r => setTimeout(r, ms));
 app.whenReady().then(async () => {
-  let win;
+  let win, api;
   try {
     const filename = path.join(root, "electron/main.cjs");
     const loaded = new Module(filename, module); loaded.filename = filename; loaded.paths = Module._nodeModulePaths(path.dirname(filename));
@@ -22,13 +23,16 @@ app.whenReady().then(async () => {
       cachedApiKey = "";
       apiKeyStatus = {ready:()=>false,status:()=>({state:"missing"})};
       textCompletion = {usable:()=>false};
-      module.exports = {actions,store,setWindow:win=>mainWindow=win,setBusy:v=>dictating=v};`, filename);
-    const api = loaded.exports;
+      module.exports = {actions,store,setWindow:win=>mainWindow=win,setBusy:v=>dictating=v,
+        startBenchmark:()=>{delete process.env.OPENFLOW_SMOKE;setupSpeedChecks();process.env.OPENFLOW_SMOKE="1";},
+        stopBenchmark:()=>speedBenchmark?.dispose(),speedStatus:()=>speechModelStatus()};`, filename);
+    api = loaded.exports;
     const gpu = require("../src/gpu"), parakeet = require("../src/parakeet");
     let available = false, installed = false, installing = false, currentDevice = "cpu", fail = false, downloadProgress = null;
     let cpuDownloading = false, cpuInstalled = true;
     const calls = [];
-    let finishInstall;
+    let finishInstall, benchmark, paused = false;
+    const benchmarkRuns = [];
     const device = { name: "NVIDIA GeForce GTX 1080", memoryMb: 8192, build: "cuda11" };
     gpu.status = () => ({ available, installed, installing, progress: downloadProgress, checked: true, device, reason: available ? "NVIDIA GeForce GTX 1080 · 8 GB graphics memory" : "No compatible NVIDIA graphics card was found. CPU dictation is available." });
     gpu.detect = async () => gpu.status();
@@ -45,6 +49,16 @@ app.whenReady().then(async () => {
     };
     parakeet.getStatus = () => ({ device:currentDevice,installed:cpuInstalled,downloading:cpuDownloading,state:"ready",switching:false,speeds:{cpu:{speedX:5.9,estimated:false,state:"measured"},gpu:installed?{speedX:84.2,estimated:false,state:"measured"}:null} });
     parakeet.isModelInstalled = () => true;
+    parakeet.speedIdentity = target => target;
+    parakeet.measureSpeed = target => new Promise((resolve,reject) => {
+      benchmarkRuns.push(target); benchmark={target,resolve,reject};
+    });
+    parakeet.pauseBenchmark = async () => { if (benchmark) paused=true; };
+    parakeet.resumeBenchmark = () => { paused=false; };
+    parakeet.cancelBenchmark = async () => {
+      benchmark?.reject(new Error("Test ended"));
+      benchmark=null;
+    };
     parakeet.switchDevice = async d => { calls.push(`switch:${d}`); await pause(600); currentDevice = d; };
     await assert.rejects(api.actions["parakeet.device.switch"]({device:"gpu"}), /confirm/);
     api.setBusy(true);
@@ -98,6 +112,11 @@ app.whenReady().then(async () => {
       assert.equal(await js("document.querySelector('#api-key').value"),"unsaved-download-draft");
       assert.equal(await js("getComputedStyle(document.querySelector('[data-gpu-toggle]')).opacity"),"1");
     }
+    api.startBenchmark();
+    await until("Boolean(document.querySelector('[data-processing-speeds] .processing-speed:first-child .speed-spinner'))");
+    assert.deepEqual(benchmarkRuns,["cpu"]);
+    assert.equal(await js("document.querySelector('[data-gpu-toggle]').disabled"),false,"CPU measurement must leave first-time GPU setup available");
+    const cpuMeasurement = benchmark;
     await js("document.querySelector('[data-gpu-toggle]').click()");
     assert.equal(calls.length,0,"Opening the switch must perform no work before OK");
     assert.match(await js("document.querySelector('#gpu-modal').textContent"),/Switch Parakeet to GPU/);
@@ -115,6 +134,9 @@ app.whenReady().then(async () => {
     win.setContentSize(1000,900);await pause(100);
     await js("document.querySelector('[data-gpu-install]').click()");
     await until("document.querySelectorAll('.gpu-active-files li').length===2");
+    assert.equal(paused,true,"Install must pause CPU work");
+    assert.equal(benchmark,cpuMeasurement,"Install keeps the active CPU measurement");
+    assert.deepEqual(benchmarkRuns,["cpu"]);
     assert.match(await js("document.querySelector('.gpu-active-files').textContent"),/encoder\.weights/);
     assert.match(await js("document.querySelector('.gpu-active-files').textContent"),/nvidia_cudnn_cu11/);
     assert.match(await js("document.querySelector('.gpu-active-files').textContent"),/500\.0 \/ 1000\.0 MB/);
@@ -126,7 +148,7 @@ app.whenReady().then(async () => {
     await js("window.__gpuCard=document.querySelector('.gpu-dialog');window.__gpuRows=[...document.querySelectorAll('.gpu-active-files li')];window.__gpuStatusChanges=0;window.__gpuStatusObserver=new MutationObserver(records=>__gpuStatusChanges+=records.length);__gpuStatusObserver.observe(document.querySelector('[data-gpu-phase]'),{childList:true,characterData:true,subtree:true})");
     for(let i=0;i<20;i++) {
       downloadProgress={...downloadProgress,phase:i%2?"checking":"downloading",label:i%2?"Parakeet v3 GPU model":"GPU neural network library"};
-      win.webContents.send("gpu-progress",{gpu:gpu.status(),parakeet:parakeet.getStatus()});
+      win.webContents.send("gpu-progress",{gpu:gpu.status(),parakeet:api.speedStatus()});
     }
     await until("state.gpuFlow?.progress?.label==='Parakeet v3 GPU model'");
     assert.equal(await js("document.querySelector('.gpu-dialog')===__gpuCard && [...document.querySelectorAll('.gpu-active-files li')].every((row,i)=>row===__gpuRows[i])"),true);
@@ -141,6 +163,17 @@ app.whenReady().then(async () => {
     finishInstall();
     await until("!state.gpuFlow");
     assert.equal(api.store.getSettings().parakeetDevice,"gpu");
+    assert.equal(paused,false,"CPU measurement resumes when the first GPU setup completes");
+    assert.equal(benchmark,cpuMeasurement);
+    assert.deepEqual(benchmarkRuns,["cpu"]);
+    benchmark=null;
+    cpuMeasurement.resolve(measuredResult([.59,.59]));
+    await until("state.desk.settings.parakeet.speeds?.gpu?.state==='measuring'");
+    assert.deepEqual(benchmarkRuns,["cpu","gpu"]);
+    const gpuMeasurement=benchmark;
+    benchmark=null;
+    gpuMeasurement.resolve(measuredResult([8.42,8.42]));
+    await until("state.desk.settings.parakeet.speeds?.gpu?.state==='measured'");
     assert.match(await js("document.querySelector('[data-stt-select=parakeet] .engine-info-view').textContent"),/On your GPU/);
     assert.match(await js("document.querySelector('[data-stt-select=parakeet] .engine-info-view').textContent"),/Speed \(GPU\)/);
     assert.match(await js("document.querySelector('[data-stt-select=parakeet] .engine-info-view').textContent"),/84,2×/);
@@ -186,6 +219,7 @@ app.whenReady().then(async () => {
     assert.equal(await js("document.querySelector('[data-gpu-toggle]').getAttribute('aria-checked')"),"false");
     fs.writeFileSync(path.join(evidence,"result.json"),JSON.stringify({verified:true,calls,checks:["disabled without GPU","confirmation before detection","cancel without side effects","download preview before installation","install and GPU load","confirmation before CPU switch","failed download retains CPU"]},null,2));
     console.log("GPU UI + IPC verified: detection, confirmation both ways, preview, install, rollback.");
+    await api.stopBenchmark();
     win.destroy();app.exit(0);
-  } catch(error) { console.error(error);if(win)win.destroy();app.exit(1); }
+  } catch(error) { console.error(error);await api?.stopBenchmark();if(win)win.destroy();app.exit(1); }
 });

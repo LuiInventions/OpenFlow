@@ -315,14 +315,17 @@ function needsOnboarding() {
 function syncSttEngine(allowPausedBenchmark = false) {
   if (!store || process.env.OPENFLOW_SMOKE === "1") return;
   const settings = store.getSettings();
-  if (deviceOperation || (!allowPausedBenchmark && parakeet.getStatus(app.getPath("userData")).benchmarking)) return;
+  const userData = app.getPath("userData");
+  const model = parakeet.getStatus(userData);
+  if (deviceOperation || (!allowPausedBenchmark && model.benchmarking)) return;
   if (settings.sttEngine === "openai") {
     parakeet.stopBackground();
-  } else if (parakeet.getStatus(app.getPath("userData")).installed) {
-    return parakeet.startBackground(app.getPath("userData")).then(() => {
+  } else if (model.installed) {
+    return parakeet.startBackground(userData).then(() => {
       if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("model-install-progress", speechModelStatus());
     }).catch(async () => {
-      if (parakeet.getStatus(app.getPath("userData")).device === "gpu") {
+      // An interrupted startup load must not undo a device switch.
+      if (!deviceOperation && model.device === "gpu" && parakeet.getStatus(userData).device === "gpu") {
         await parakeet.stopBackground();
         parakeet.configureDevice("cpu");
         store.updateSettings({ parakeetDevice: "cpu" });
@@ -334,6 +337,7 @@ function syncSttEngine(allowPausedBenchmark = false) {
 }
 
 function warmSttAtStartup() {
+  if (deviceOperation) return;
   const model = parakeet.getStatus(app.getPath("userData"));
   if (!model.benchmarking) return syncSttEngine();
   if (store.getSettings().sttEngine === "openai" || !model.installed || model.state === "ready") return;
@@ -1562,6 +1566,8 @@ const actions = {
     const userData = app.getPath("userData");
     const deliver = () => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("gpu-progress", { gpu: gpu.status(userData), parakeet: speechModelStatus(userData) }); };
     try {
+      // Downloads and CUDA initialization get the device while the active
+      // benchmark keeps its completed samples and place in the queue.
       await parakeet.pauseBenchmark();
       if (payload.device === "gpu") {
         await gpu.detect(true);
