@@ -24,6 +24,14 @@
 !macroend
 
 !macro customInstall
+  # On every install, including silent updates and same-version reinstalls.
+  ClearErrors
+  FileOpen $R1 "$INSTDIR\openflow-installation" w
+  ${IfNot} ${Errors}
+    FileWrite $R1 "${VERSION}"
+    FileClose $R1
+  ${EndIf}
+  ClearErrors
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "OpenFlow" '$\"$INSTDIR\${APP_EXECUTABLE_FILENAME}$\"'
   # Retire the temporary local Inno installer only after this NSIS update succeeds.
   ReadRegStr $R0 HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\local.openflow.desk_is1" "InstallLocation"

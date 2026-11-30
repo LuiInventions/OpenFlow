@@ -214,8 +214,8 @@ test("refreshes the GPU result from an earlier build of the same release", async
   }
 });
 
-test("upgrading to 2.0.1 automatically measures CPU before GPU with both old results cached", async () => {
-  const f = fixture({ version: "2.0.0" });
+test("upgrading to 2.0.2 automatically measures CPU before GPU with both old results cached", async () => {
+  const f = fixture({ version: "2.0.1" });
   f.devices({ cpu: true, gpu: true });
   await f.service.tick();
   await f.service.tick();
@@ -226,7 +226,7 @@ test("upgrading to 2.0.1 automatically measures CPU before GPU with both old res
   const cpuGate = new Promise(resolve => { finishCpu = resolve; });
   const cpuStarted = new Promise(resolve => { startedCpu = resolve; });
   const gpuStarted = new Promise(resolve => { startedGpu = resolve; });
-  const release = createSpeechBenchmark({ ...f.options, version: "2.0.1", run: async device => {
+  const release = createSpeechBenchmark({ ...f.options, version: "2.0.2", run: async device => {
     calls.push(device);
     if (device === "cpu") {
       startedCpu();
@@ -249,12 +249,35 @@ test("upgrading to 2.0.1 automatically measures CPU before GPU with both old res
     assert.equal(release.status().gpu.state, "pending");
     finishCpu();
     await Promise.race([gpuStarted, timeout]);
-    assert.equal(release.status().cpu.version, "2.0.1");
+    assert.equal(release.status().cpu.version, "2.0.2");
     assert.deepEqual(calls, ["cpu", "gpu"]);
   } finally {
     finishCpu();
     clearTimeout(timer);
     await release.dispose();
+  }
+});
+
+test("a same-version reinstall repeats both checks once, retaining results on an ordinary restart", async () => {
+  const f = fixture({ version: "2.0.2", installation: "first-install" });
+  f.devices({ cpu: true, gpu: true });
+  const secondInstall = { ...f.options, installation: "second-install" };
+  const services = [f.service, createSpeechBenchmark(secondInstall)];
+  try {
+    for (const service of services) {
+      await service.tick();
+      await service.tick();
+      await service.dispose();
+    }
+    assert.deepEqual(f.calls, ["cpu", "gpu", "cpu", "gpu"]);
+
+    const restarted = createSpeechBenchmark(secondInstall);
+    services.push(restarted);
+    await restarted.tick();
+    assert.deepEqual(f.calls, ["cpu", "gpu", "cpu", "gpu"]);
+    assert.equal(restarted.status().gpu.state, "measured");
+  } finally {
+    await Promise.all(services.map(service => service.dispose()));
   }
 });
 

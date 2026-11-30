@@ -186,22 +186,30 @@ function measureSpeed(target, userDataPath, onProgress) {
         return { ...audio, durationSeconds: fixture.durationSeconds, iterations: 1 };
       });
       const repeats = target === "cpu" ? CPU_REPEATS : REPEATS;
-      // Two blocks are mandatory. Add the third only if the stability check requires it.
-      let blocksPlanned = 2;
+      const requiredSamples = 2 * repeats * audios.length;
       let probesCompleted = 0;
       const probeTimes = [];
       const timings = new Map(audios.map(audio => [audio.durationSeconds, { completed: 0, recent: [] }]));
       function reportRemaining() {
         if (job.pause || job.cancelled) return;
-        let remainingMs = 0;
+        const probeMs = probeTimes.length ? median(probeTimes) : 0;
+        let remainingMs = (MAX_BLOCKS * 2 - probesCompleted) * probeMs;
+        let blockMs = 2 * probeMs;
+        let completedSamples = 0;
         for (const { completed, recent } of timings.values()) {
           if (!recent.length) {
             reportBenchmarkProgress(job, "measuring");
             return;
           }
-          remainingMs += (blocksPlanned * repeats - completed) * median(recent);
+          const sampleMs = median(recent);
+          remainingMs += (MAX_BLOCKS * repeats - completed) * sampleMs;
+          blockMs += repeats * sampleMs;
+          completedSamples += completed;
         }
-        if (probeTimes.length) remainingMs += (blocksPlanned * 2 - probesCompleted) * median(probeTimes);
+        // Budget for the optional verification block upfront. On fast devices
+        // reserve up to a minute and taper the margin as work is completed.
+        const pendingFraction = Math.max(0, requiredSamples - completedSamples) / (requiredSamples - audios.length);
+        remainingMs += Math.max(0, 60_000 - blockMs) * pendingFraction;
         reportBenchmarkProgress(job, "measuring", remainingMs);
       }
       async function readGpuTelemetry() {
@@ -297,10 +305,9 @@ function measureSpeed(target, userDataPath, onProgress) {
           gpuAfter: uninterrupted ? afterGpu : null,
         } });
         const result = summarize(blocks, repeats);
-        if (result.stable || blocks.length === MAX_BLOCKS) return result;
-        if (blocks.length === blocksPlanned) {
-          blocksPlanned++;
-          reportRemaining();
+        if (result.stable || blocks.length === MAX_BLOCKS) {
+          reportBenchmarkProgress(job, "measuring", 0);
+          return result;
         }
       }
     } finally {

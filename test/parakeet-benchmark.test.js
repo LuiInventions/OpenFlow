@@ -1,14 +1,14 @@
 "use strict";
 const test=require("node:test"),assert=require("node:assert/strict"),fs=require("node:fs"),path=require("node:path"),vm=require("node:vm");
 const {createRequire}=require("node:module");
-function fixture({blocked=false,drift=false,speedFactor=1,measureGate}={}) {
+function fixture({blocked=false,drift=false,speedFactor=1,clockStep=10000,measureGate}={}) {
   const filename=path.resolve(__dirname,"../src/parakeet.js"),realRequire=createRequire(filename),hosts=[];
   const files=JSON.parse(fs.readFileSync(filename,"utf8").match(/const REQUIRED_FILES = (\[[\s\S]*?\n\]);/)[1]);
   let clock=0;
   const module={exports:{}};
   const localRequire=name=>{
     if(name==="node:fs")return {...fs,existsSync:()=>true,statSync:file=>({size:files.find(f=>file.endsWith(f.name))?.expectedBytes||1,mtimeMs:1})};
-    if(name==="node:perf_hooks")return {performance:{now:()=>++clock*10000}};
+    if(name==="node:perf_hooks")return {performance:{now:()=>++clock*clockStep}};
     if(name==="./benchmark-telemetry")return {cpuTimes:()=>({total:1,idle:1}),cpuUsage:()=>12,gpuTelemetry:async()=>null};
     if(name==="./parakeet-host")return {createHost(config,nativePath,deviceId,options){
       let rejectPending;
@@ -30,7 +30,7 @@ test("benchmarks the exact fixtures after an untimed warm-up and keeps the selec
   const progress=[];
   const result=await model.measureSpeed("gpu","profile",value=>progress.push(value));
   assert.equal(progress[0].phase,"preparing");
-  assert.equal(progress.find(value=>value.remainingMs>0).remainingMs,300000,"GPU ETA uses completed batch and probe wall times");
+  assert.equal(progress.find(value=>value.remainingMs>0).remainingMs,470000,"GPU ETA uses completed batch and probe wall times, including the verification reserve");
   assert.equal(progress.at(-1).remainingMs,0);
   assert.deepEqual(hosts[0].lengths,[160000,480000,960000]);
   assert.equal(hosts[0].measured.length,33,"three GPU pilot calls are untimed warm-up");
@@ -51,7 +51,8 @@ test("inconsistent blocks get one additional block and remain explicitly provisi
   const remaining=[];
   const result=await model.measureSpeed("cpu","profile",value=>remaining.push(value.remainingMs));
   assert.equal(result.stable,false);assert.equal(result.blocks.length,3);
-  assert.deepEqual(remaining.slice(remaining.indexOf(0),remaining.indexOf(0)+2),[0,90000],"ETA adds the extra block only when required");
+  assert.equal(remaining.filter(Number.isFinite)[15],90000,"the extra block is already budgeted when verification starts");
+  assert.equal(remaining.filter(Number.isFinite).every((value,i,values)=>i===0||value<=values[i-1]),true,"the extra block does not reset the forecast");
   assert.equal(hosts[0].measured.length,27);assert.equal(hosts[0].stopped,true);
 });
 
@@ -60,9 +61,9 @@ test("CPU work is roughly halved while retaining all lengths and two consistent 
   const progress=[];
   const result=await model.measureSpeed("cpu","profile",value=>progress.push(value)),host=hosts[0];
   const firstTime=progress.findIndex(value=>value.remainingMs>0);
-  assert.equal(progress[firstTime].remainingMs,150000,"no ETA until every length has been timed");
+  assert.equal(progress[firstTime].remainingMs,240000,"no ETA until every length has been timed, then include the full potential work");
   assert.equal(progress[firstTime-1].remainingMs,null);
-  assert.equal(progress[firstTime+1].remainingMs,140000,"completed work reduces the time based on real sample throughput");
+  assert.equal(progress[firstTime+1].remainingMs,230000,"completed work reduces the time based on real sample throughput");
   assert.equal(progress.at(-1).remainingMs,0);
   assert.deepEqual(host.lengths,[160000],"one short CPU warm-up outside the timed samples");
   assert.equal(host.measured.length,18);assert.equal(result.blocks.length,2);assert.equal(result.stable,true);
@@ -72,8 +73,10 @@ test("CPU work is roughly halved while retaining all lengths and two consistent 
   assert.equal(result.speedX,10);assert.equal(host.stopped,true);
 });
 test("fast GPU samples use an adaptive native timing window without adding IPC to speed",async()=>{
-  const {model,hosts}=fixture({speedFactor:10});
-  const result=await model.measureSpeed("gpu","profile");
+  const {model,hosts}=fixture({speedFactor:10,clockStep:1000});
+  const times=[];
+  const result=await model.measureSpeed("gpu","profile",value=>times.push(value.remainingMs));
+  assert.equal(times.find(value=>value>0),90000,"fast GPU includes a minute of initial contingency");
   assert.equal(result.speedX,100);assert.equal(result.stable,true);
   const byLength={160000:20,480000:10,960000:2};
   hosts[0].measured.slice(3).forEach((length,i)=>assert.equal(hosts[0].iterations[i+3],byLength[length]));

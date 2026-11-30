@@ -109,8 +109,15 @@ function setupSpeedChecks() {
   if (process.env.OPENFLOW_SMOKE === "1") return;
   const userData = app.getPath("userData");
   const busy = () => quitting || speechInUse() || deviceOperation || parakeet.getStatus(userData).downloading || parakeet.getStatus(userData).switching || parakeet.getStatus(userData).state === "loading" || gpu.status(userData).installing;
+  let installation;
+  if (app.isPackaged) {
+    try {
+      const marker = path.join(path.dirname(process.execPath), "openflow-installation");
+      installation = fs.statSync(marker, { bigint: true }).mtimeNs.toString();
+    } catch { /* Unpacked or older builds use the app version alone. */ }
+  }
   speedBenchmark = createSpeechBenchmark({
-    userData, version: require("../package.json").version,
+    userData, version: require("../package.json").version, installation,
     identity: target => parakeet.speedIdentity(target, userData),
     available: () => { const card = gpu.status(userData); return { cpu: parakeet.isModelInstalled(userData), gpu: card.available && card.installed }; },
     isBusy: busy, cancel: () => parakeet.cancelBenchmark(),
@@ -730,7 +737,7 @@ function beginModelDownload() {
       refreshDesk();
     }).catch(() => { refreshDesk(); });
   }
-  return { started: true, parakeet: parakeet.getStatus(userData) };
+  return { started: true, parakeet: speechModelStatus(userData) };
 }
 
 function pipeName() {

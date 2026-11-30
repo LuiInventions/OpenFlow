@@ -4,7 +4,7 @@ const path = require("node:path");
 
 const { METHOD, median, validResult } = require("./benchmark-statistics");
 
-function createSpeechBenchmark({ userData, version, identity, available, isBusy, run, cancel, onChange = () => {}, onIdle = () => {}, delayMs = 0, retryMs = 1000 }) {
+function createSpeechBenchmark({ userData, version, installation, identity, available, isBusy, run, cancel, onChange = () => {}, onIdle = () => {}, delayMs = 0, retryMs = 1000 }) {
   const cacheFile = path.join(userData, "speech-speed.json");
   let cache = {}, timer, running = null, closed = false, interrupted = false;
   const states = {};
@@ -20,7 +20,7 @@ function createSpeechBenchmark({ userData, version, identity, available, isBusy,
     // The local 1.5.60 test installer used the same app version. Refresh its
     // GPU measurement once while retaining any confirmed hardware result.
     const gpuRevision = device === "gpu" ? 1 : undefined;
-    return JSON.stringify({ version, hardware: hardwareKey(device), gpuRevision });
+    return JSON.stringify({ version, installation, hardware: hardwareKey(device), gpuRevision });
   }
   function confirmed(device) {
     const saved = cache[device]?.confirmed;

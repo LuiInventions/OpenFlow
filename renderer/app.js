@@ -340,7 +340,7 @@ function updateApiKeyControls() {
 
 function render() {
   window.OpenflowSelect.close();
-  if (state.desk) paintBenchmarkNotice(state.desk.settings?.parakeet);
+  if (state.desk) paintSpeechNotice(state.desk.settings?.parakeet);
   const nav = document.querySelector("#nav");
   nav.innerHTML = views.map(([id, label, icon]) => {
     const current = id === state.view ? ' aria-current="page"' : "";
@@ -687,11 +687,15 @@ function selectedCheckHtml(selected) {
   return selected ? '<span class="engine-selected-check" title="Selected" aria-hidden="true"><svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="m3 6 2 2 4-4"/></svg></span>' : "";
 }
 
-function modelProgressHtml(model, onboarding = false) {
+function modelDownloadPercent(progress) {
+  return Math.max(0, Math.min(100, Math.trunc(Number(progress?.percent) || 0)));
+}
+
+function modelProgressHtml(model) {
   const progress = model.progress || {};
   const visible = model.downloading || (progress.error && !model.installed);
-  const percent = Math.max(0, Math.min(100, Number(progress.percent) || 0));
-  const text = progress.error ? (onboarding ? "Download paused. Click the blue button to retry." : "Download paused. Click the card to retry.")
+  const percent = modelDownloadPercent(progress);
+  const text = progress.error ? "Download paused. Click the blue button to retry."
     : `${Number(progress.downloadedMb || 0).toFixed(1)} / ${Number(progress.totalMb || 639.5).toFixed(1)} MB${progress.phase === "retrying" ? " · Reconnecting…" : progress.phase === "verifying" ? " · Verifying…" : ""}`;
   return `<div class="model-progress" data-model-progress${visible ? "" : " hidden"}><div class="model-progress-track" role="progressbar" aria-label="Parakeet model download" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${percent}"><span data-model-progress-fill style="width:${percent}%"></span></div><span class="model-progress-text" data-model-progress-text role="status">${esc(text)}</span></div>`;
 }
@@ -711,14 +715,15 @@ function referenceAccuracyRows(engine) {
 
 function parakeetSpeed(model, device) {
   const result = model.speeds?.[device];
+  const prefix = device === "gpu" ? "" : "≈";
   if (result?.state === "measuring") return { measuring: true, bar: 0, hint: "Local speed check in progress. Your recordings take priority." };
   if (result?.state === "measured" && result.estimated === false && Number.isFinite(result.speedX) && result.speedX > 0) {
     return { label: speedLabel(result.speedX), bar: speedBarPercent(result.speedX), hint: "Verified on this PC: median of repeated measurements for 10, 30 and 60 second speech files across two consistent blocks. Timed inside the speech worker; loading and warm-up excluded. Speed bars use a 100× real-time scale." };
   }
   if (Number.isFinite(result?.previousSpeedX) && result.previousSpeedX > 0) return { label: speedLabel(result.previousSpeedX), bar: speedBarPercent(result.previousSpeedX), hint: "Previous verified speed. A new measurement has not yet been verified; inconsistent results do not replace this value. Real performance changes are shown once confirmed by repeated measurements." };
-  if (result?.state === "provisional" && Number.isFinite(result.speedX) && result.speedX > 0) return { label: `≈${speedLabel(result.speedX)}`, bar: speedBarPercent(result.speedX), hint: "Provisional: this speed check did not meet the 5% stability target. The approximate result is retained without another background run." };
+  if (result?.state === "provisional" && Number.isFinite(result.speedX) && result.speedX > 0) return { label: `${prefix}${speedLabel(result.speedX)}`, bar: speedBarPercent(result.speedX), hint: "Provisional: this speed check did not meet the 5% stability target. The approximate result is retained without another background run." };
   const range = PARAKEET_SPEED_RANGES[device];
-  return { label: `≈${range[0]}–${range[1]}×`, bar: range.map(speedBarPercent), hint: "Indicative reference range, not hardware limits. Actual speed can be outside this range. The shaded bar marks this range on a 100× real-time scale. An automatic local check starts once the model is installed, without waiting for low system load." };
+  return { label: `${prefix}${range[0]}–${range[1]}×`, bar: range.map(speedBarPercent), hint: "Indicative reference range, not hardware limits. Actual speed can be outside this range. The shaded bar marks this range on a 100× real-time scale. An automatic local check starts once the model is installed, without waiting for low system load." };
 }
 
 function speedValueHtml(speed) {
@@ -768,28 +773,33 @@ function parakeetCardHtml(sttEngine, onboarding = false) {
   const isChecked = sttEngine === "parakeet" && Boolean(model.installed || model.downloading);
   const isPinned = Boolean(state.sttInfoParakeet);
   const controls = active => `<div class="engine-actions">${onboarding ? parakeetDownloadButton(model) : ""}${selectedCheckHtml(isChecked)}<button type="button" class="engine-info-btn${active ? " active" : ""}" data-stt-info="parakeet" title="${active ? "Close details" : "Model details"}" aria-label="${active ? "Close details" : "Model details"}">${sttInfoIcon(active)}</button></div>`;
-  return `<div role="radio" tabindex="0" class="engine-option${isPinned ? " is-pinned" : ""}" data-stt-select="parakeet" aria-checked="${isChecked ? "true" : "false"}"><div class="engine-normal-view"><div class="engine-head"><strong>Parakeet v3 <span class="engine-subtitle">(Open-Source)</span></strong>${controls(false)}</div><p>${model.installed ? "Free, private dictation on your PC." : "Free offline dictation. Download the model to get started."}</p>${engineLanguageHtml()}</div><div class="engine-info-view"><div class="engine-info-head"><div class="engine-info-meta"><strong class="engine-info-title">Parakeet v3</strong><span class="engine-info-tagline">${model.device === "gpu" ? "On your GPU · 2.4 GB" : "On your CPU · 640 MB"}</span></div>${controls(true)}</div>${parakeetMetricsHtml(model)}</div>${modelProgressHtml(model, onboarding)}</div>`;
+  return `<div role="radio" tabindex="0" class="engine-option${isPinned ? " is-pinned" : ""}" data-stt-select="parakeet" aria-checked="${isChecked ? "true" : "false"}"><div class="engine-normal-view"><div class="engine-head"><strong>Parakeet v3 <span class="engine-subtitle">(Open-Source)</span></strong>${controls(false)}</div><p>${model.installed || model.downloading ? "Free, private dictation on your PC." : "Free offline dictation. Download the model to get started."}</p>${engineLanguageHtml()}</div><div class="engine-info-view"><div class="engine-info-head"><div class="engine-info-meta"><strong class="engine-info-title">Parakeet v3</strong><span class="engine-info-tagline">${model.device === "gpu" ? "On your GPU · 2.4 GB" : "On your CPU · 640 MB"}</span></div>${controls(true)}</div>${parakeetMetricsHtml(model)}</div>${onboarding ? modelProgressHtml(model) : ""}</div>`;
 }
 
 function sttCardsHtml(sttEngine, onboarding = false) {
   const model = state.desk?.settings?.parakeet || {};
-  return `<div class="engine-grid${model.downloading || (model.progress?.error && !model.installed) ? " has-model-progress" : ""}" role="radiogroup" aria-label="Speech-to-Text Engine">${parakeetCardHtml(sttEngine, onboarding)}${openaiCardHtml(sttEngine)}</div>`;
+  return `<div class="engine-grid${onboarding && (model.downloading || (model.progress?.error && !model.installed)) ? " has-model-progress" : ""}" role="radiogroup" aria-label="Speech-to-Text Engine">${parakeetCardHtml(sttEngine, onboarding)}${openaiCardHtml(sttEngine)}</div>`;
 }
 
 let benchmarkNoticeHideTimer;
 let benchmarkCountdown;
-function paintBenchmarkNotice(model) {
+let benchmarkCountdownDevice;
+let benchmarkCountdownSeconds = Infinity;
+function paintSpeechNotice(model) {
   const notice = document.querySelector("#benchmark-notice");
   const message = document.querySelector("#benchmark-notice-message");
   const time = document.querySelector("#benchmark-notice-time");
   const device = ["cpu", "gpu"].find(target => model?.speeds?.[target]?.state === "measuring");
+  const download = model?.progress;
+  const showDownload = !state.onboardingStep && !model?.installed && (model?.downloading || download?.error);
   clearInterval(benchmarkCountdown);
-  if (!device) {
+  if (!device && !showDownload) {
     // Let the next GPU status replace the CPU notice during the handoff.
     if (!notice.hidden && benchmarkNoticeHideTimer === undefined) {
       benchmarkNoticeHideTimer = setTimeout(() => {
         benchmarkNoticeHideTimer = undefined;
         notice.hidden = true;
+        benchmarkCountdownDevice = undefined;
         message.textContent = "";
         time.textContent = "";
       }, 150);
@@ -800,6 +810,20 @@ function paintBenchmarkNotice(model) {
   clearTimeout(benchmarkNoticeHideTimer);
   benchmarkNoticeHideTimer = undefined;
   if (notice.hidden) notice.hidden = false;
+  if (showDownload) {
+    const label = download?.error ? "Parakeet v3 download paused" : "Downloading Parakeet v3";
+    if (message.textContent !== label) message.textContent = label;
+    time.textContent = download?.error ? "Retry in Settings"
+      : download?.phase === "retrying" ? "Reconnecting…"
+      : download?.phase === "verifying" ? "Verifying…"
+      : `${modelDownloadPercent(download)}%`;
+    return;
+  }
+
+  if (benchmarkCountdownDevice !== device) {
+    benchmarkCountdownDevice = device;
+    benchmarkCountdownSeconds = Infinity;
+  }
   const text = `Measuring STT model speed on ${device.toUpperCase()}`;
   if (message.textContent !== text) message.textContent = text;
 
@@ -811,10 +835,12 @@ function paintBenchmarkNotice(model) {
   else {
     const deadline = progress.updatedAt + progress.remainingMs;
     const update = () => {
-      const seconds = Math.ceil((deadline - Date.now()) / 1000);
+      // Hold the displayed value if a slower sample pushes the forecast out.
+      const seconds = Math.max(0, Math.min(benchmarkCountdownSeconds, Math.ceil((deadline - Date.now()) / 1000)));
+      benchmarkCountdownSeconds = seconds;
       const minutes = Math.floor(seconds / 60);
       const left = (minutes ? `${minutes} min ` : "") + `${seconds % 60} sec left`;
-      const label = seconds > 0 ? left : "Updating time…";
+      const label = seconds > 0 ? left : "Still measuring…";
       if (time.textContent !== label) time.textContent = label;
       if (seconds <= 0) clearInterval(benchmarkCountdown);
     };
@@ -824,7 +850,7 @@ function paintBenchmarkNotice(model) {
 }
 
 function paintModelProgress(model) {
-  paintBenchmarkNotice(model);
+  paintSpeechNotice(model);
   if (!state.desk) return;
   const wasInstalled = Boolean(state.desk.settings.parakeet?.installed);
   const previousDevice = state.desk.settings.parakeet?.device;
@@ -837,10 +863,15 @@ function paintModelProgress(model) {
       if (text) text.textContent = model.downloading ? 'Downloading' : 'Download';
     });
     const progress = card.querySelector('[data-model-progress]');
-    if (progress) progress.outerHTML = modelProgressHtml(model, Boolean(card.closest("#onboarding")));
+    if (progress) progress.outerHTML = modelProgressHtml(model);
     const metrics = card.querySelector(".engine-metrics");
     if (metrics) metrics.outerHTML = parakeetMetricsHtml(model);
-    card.closest('.engine-grid')?.classList.toggle('has-model-progress', Boolean(model.downloading || (model.progress?.error && !model.installed)));
+    if (card.closest("#onboarding")) {
+      card.closest(".engine-grid")?.classList.toggle("has-model-progress", Boolean(model.downloading || (model.progress?.error && !model.installed)));
+    } else if (!model.installed) {
+      card.querySelector(".engine-normal-view p").textContent = model.downloading
+        ? "Free, private dictation on your PC." : "Free offline dictation. Download the model to get started.";
+    }
   });
   if (previousDevice !== model.device) document.querySelectorAll('[data-stt-select="parakeet"]').forEach(card => {
     card.outerHTML = parakeetCardHtml(state.desk.settings.sttEngine, Boolean(card.closest("#onboarding")));
@@ -1562,7 +1593,7 @@ function paintConfirmModal() {
 document.addEventListener("DOMContentLoaded", () => {
   window.openflow?.on?.("gpu-progress", value => {
     if (state.desk?.settings) { state.desk.settings.gpu = value.gpu; state.desk.settings.parakeet = value.parakeet; }
-    paintBenchmarkNotice(value.parakeet);
+    paintSpeechNotice(value.parakeet);
     paintGpuSwitch();
     if (state.gpuFlow) { state.gpuFlow.progress = value.gpu.progress; paintGpuModal(); }
   });
@@ -2528,7 +2559,7 @@ document.addEventListener("DOMContentLoaded", () => {
     const model = state.desk?.settings?.parakeet;
     if (model?.speeds?.[progress.device]?.state !== "measuring") return;
     model.benchmarkProgress = progress;
-    paintBenchmarkNotice(model);
+    paintSpeechNotice(model);
   });
   window.openflow.on("shortcut-key", data => { onShortcutKey(data).catch(() => {}); });
   // Recording ends when the user clicks anywhere else or leaves the window.
