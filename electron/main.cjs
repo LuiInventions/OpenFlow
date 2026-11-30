@@ -61,6 +61,7 @@ let hidingBar = false;
 let screenshotTool = null;
 let screenshotBarBounds = null;
 let pendingRefresh = null;
+const deskSession = { firstLaunch: false, shownAt: 0 };
 let speechChain = Promise.resolve();
 let deviceOperation = false;
 let speedBenchmark = null;
@@ -307,19 +308,10 @@ function needsKeyPrompt() {
   return settings.sttEngine === "openai" && !readKey();
 }
 
-// Onboarding is for new installs only. Earlier OpenFlow data on this PC (finished
-// setup, notes, dictation history, an API key or a downloaded model) means an update.
-function skipOnboardingForExistingInstall() {
+function isFirstDeskLaunch() {
   const settings = store.getSettings();
-  if (settings.onboardingDone && settings.aiFeaturesOnboardingDone) return;
-  const used = settings.onboardingDone || store.listPads().length > 0 || store.listHistory().length > 0
-    || Boolean(readKey()) || parakeet.isModelInstalled(app.getPath("userData"));
-  if (used) store.updateSettings({ onboardingDone: true, aiFeaturesOnboardingDone: true });
-}
-
-function needsOnboarding() {
-  if (process.env.OPENFLOW_SMOKE === "1" || !store) return false;
-  return !store.getSettings().onboardingDone;
+  return !settings.deskOpened && !settings.onboardingDone && !store.listPads().length
+    && !store.listHistory().length && !readKey() && !parakeet.isModelInstalled(app.getPath("userData"));
 }
 
 function syncSttEngine(allowPausedBenchmark = false) {
@@ -364,8 +356,7 @@ function showMain(refresh) {
   mainWindow.moveTop();
   mainWindow.focus();
   const payload = { ...(refresh || {}) };
-  if (needsOnboarding()) payload.onboarding = true;
-  else if (needsKeyPrompt()) payload.askKey = true;
+  if (needsKeyPrompt()) payload.askKey = true;
   pendingRefresh = payload;
   const send = () => {
     if (!mainWindow || mainWindow.isDestroyed()) return;
@@ -970,7 +961,6 @@ function publicSettings() {
     floatingBubble,
     bubbleElements: bubbleElements.length ? bubbleElements : defaultElements,
     voiceNoteButton: settings.voiceNoteButton !== false,
-    onboardingDone: Boolean(settings.onboardingDone),
     hasKey: Boolean(readKey()),
     apiKeyStatus: ensureApiKeyStatus().status(),
     hasWorkingKey: ensureApiKeyStatus().ready(),
@@ -1243,6 +1233,7 @@ function registerHotkey() {
 }
 
 function createWindows() {
+  deskSession.firstLaunch = isFirstDeskLaunch();
   // Fixed size: the window cannot be resized, maximized or made full screen.
   mainWindow = new BrowserWindow({
     width: 820,
@@ -1278,14 +1269,14 @@ function createWindows() {
     }
   });
   mainWindow.on("show", () => {
-    if (process.env.OPENFLOW_SMOKE === "1") return;
-    if (needsOnboarding()) {
-      pendingRefresh = { ...(pendingRefresh || {}), onboarding: true };
-    } else if (needsKeyPrompt()) {
-      pendingRefresh = { ...(pendingRefresh || {}), askKey: true };
-    } else {
-      return;
+    if (!deskSession.shownAt) {
+      deskSession.shownAt = Date.now();
+      refreshDesk();
     }
+    if (process.env.OPENFLOW_SMOKE === "1") return;
+    if (!store.getSettings().deskOpened) store.updateSettings({ deskOpened: true });
+    if (!needsKeyPrompt()) return;
+    pendingRefresh = { ...(pendingRefresh || {}), askKey: true };
     const send = () => {
       if (!mainWindow || mainWindow.isDestroyed()) return;
       mainWindow.webContents.send("desk-refresh", pendingRefresh || {});
@@ -1295,14 +1286,7 @@ function createWindows() {
   });
   mainWindow.once("ready-to-show", () => {
     const smoke = process.env.OPENFLOW_SMOKE === "1";
-    const openOnStart = smoke || needsOnboarding() || needsKeyPrompt() || process.argv.includes("--installed");
-    if (openOnStart) mainWindow.show();
-    if (!smoke && openOnStart) {
-      showMain({
-        onboarding: needsOnboarding(),
-        askKey: !needsOnboarding() && needsKeyPrompt(),
-      });
-    }
+    if (smoke || deskSession.firstLaunch || needsKeyPrompt() || process.argv.includes("--installed")) mainWindow.show();
   });
   if (process.env.OPENFLOW_SMOKE === "1") {
     const required = ["Dictation", "Notes", "Usage", "Settings"];
@@ -1649,12 +1633,6 @@ const actions = {
     if (payload && typeof payload.voiceNoteButton === "boolean") {
       patch.voiceNoteButton = payload.voiceNoteButton;
     }
-    if (payload && Object.prototype.hasOwnProperty.call(payload, "onboardingDone")) {
-      patch.onboardingDone = Boolean(payload.onboardingDone);
-    }
-    if (payload && typeof payload.aiFeaturesOnboardingDone === "boolean") {
-      patch.aiFeaturesOnboardingDone = payload.aiFeaturesOnboardingDone;
-    }
     if (payload && Object.prototype.hasOwnProperty.call(payload, "noteImproveEnabled")) {
       patch.noteImproveEnabled = Boolean(payload.noteImproveEnabled);
     }
@@ -1840,6 +1818,7 @@ const actions = {
     return true;
   },
   "desk.snapshot": () => ({
+    session: { ...deskSession },
     settings: publicSettings(),
     history: store.listHistory(),
     pads: store.listPads(),
@@ -1848,6 +1827,12 @@ const actions = {
     localUsage: flow.localUsageReport(store.listHistory()),
     improveUsage: flow.noteAndDictationUsageReport(store.listAllPadVersions(), [...store.listDictationUsage(), ...legacyDictationUsage(store.listHistory())]),
   }),
+  "desk.dismissSetupNotice": name => {
+    if (name !== "parakeet" && name !== "apiKey") return false;
+    const dismissed = store.getSettings().setupNoticesDismissed;
+    store.updateSettings({ setupNoticesDismissed: { ...dismissed, [name]: true } });
+    return true;
+  },
   "dictionary.save": (payload) => store.upsertDictionary(payload),
   "dictionary.delete": (payload) => store.deleteDictionary(payload.phrase),
   "history.update": (payload) => store.updateHistory(payload.id, payload.patch || {}),
@@ -2034,7 +2019,6 @@ if (!gotLock) {
     setupSpeedChecks();
 
     nativeTheme.themeSource = store.getSettings().theme === "light" ? "light" : "dark";
-    skipOnboardingForExistingInstall();
     ensureCommandsScripts();
     applyFloatingBubbleState();
     createWindows();

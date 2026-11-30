@@ -126,7 +126,10 @@ OpenFlow has **zero subscriptions or middleman fees**:
 
 Download the latest Windows installer from the [**Releases**](https://github.com/LuiInventions/OpenFlow/releases) page:
 
-- **`OpenFlow-Setup-1.5.41.exe`** — Lightweight Windows NSIS Web/Stub Installer (~1 MB download) with customizable install directory, Start Menu entry, and Desktop shortcut. Automatically fetches the application package from GitHub Releases during setup, opens OpenFlow, and opens the **AI features** setup, where you download the optional **Parakeet v3** model or choose gpt-transcribe with your API key. Existing models are reused; later model downloads show their progress in the Parakeet card. Notes use a narrow left rail to collapse, search, open another note, improve, and format. The rail icons line up with the first line of the note. Search in Notes shows every saved note, and long titles wrap instead of being cut off. Note improvement slides up under Copy and Save, and suggestions show a spinner while they generate. Includes Compact/Polish Dictation, verified-key onboarding, and combined Note & Dictation API usage.
+- **`OpenFlow-Setup-<version>.exe`** downloads the Windows application package during setup. It supports a custom install directory and adds Start Menu and Desktop shortcuts.
+- **`OpenFlow-Setup-<version>-local.exe`** includes the Windows application package for offline installation.
+
+OpenFlow opens Settings on the first launch. After five seconds, it shows a hint for downloading Parakeet v3 for offline dictation. You can also start the download from the Models section in Settings. Download progress appears in the upper-right corner. After Parakeet is installed and its CPU speed check finishes, a second hint opens the API key field for AI features and gpt-transcribe. A brief sound accompanies each hint, and the close button on the left dismisses it.
 
 Requirements: Windows 10 or Windows 11 (64-bit). An OpenAI API key is optional.
 

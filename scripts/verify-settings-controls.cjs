@@ -22,7 +22,7 @@ app.whenReady().then(async()=>{
     fs.writeFileSync(path.join(cache,"settings-controls.html"),fs.readFileSync(path.join(root,"renderer/index.html"),"utf8").replace("<head>","<head>"+mock));
     await win.loadFile(path.join(cache,"settings-controls.html"));
     await win.webContents.insertCSS("*{transition:none!important;animation:none!important;}");
-    const settings={...createStore(":memory:").getSettings(),textImprovementModels:TEXT_MODELS,onboardingDone:true,aiFeaturesOnboardingDone:true,hasKey:true,hasWorkingKey:true,inputDeviceId:"usb",inputDeviceLabel:"USB microphone"};
+    const settings={...createStore(":memory:").getSettings(),textImprovementModels:TEXT_MODELS,hasKey:true,hasWorkingKey:true,inputDeviceId:"usb",inputDeviceLabel:"USB microphone"};
     await win.webContents.executeJavaScript(`window.__desk={settings:${JSON.stringify(settings)},commands:[],pads:[],history:[]};window.__updates=[];
       window.openflow={dispatch:async(action,payload)=>{if(action==='settings.save'){__updates.push(payload);Object.assign(__desk.settings,payload);return {settings:__desk.settings};}if(action==='desk.snapshot')return __desk;return {};}};
       state.desk=__desk;state.view='settings';render();`);

@@ -25,10 +25,7 @@ const state = {
   askKey: false,
   apiKeyBusy: "",
   apiKeyError: "",
-  onboardingStep: null,
-  onboardingKey: "",
-  onboardingBusy: false,
-  onboardingError: "",
+  modelDownloadStarting: false,
   draftBubbleElements: null,
   draftFloatingBubble: null,
   draftVoiceNote: null,
@@ -46,7 +43,10 @@ let draggedShelfId = null;
 
 // Default bubble: microphone and voice note are not included (can be added in Settings).
 const DEFAULT_BUBBLE_ELEMENTS = ["note", "tune", "shot"];
-const NOTE_IMPROVE_ONBOARDING_RELEASE = "1.5.6";
+const SETUP_NOTICE_DELAY_MS = 5000;
+const dismissedSetupNotices = new Set();
+const soundedSetupNotices = new Set();
+let setupNoticeTimer;
 // Live voice dictation into the note editor (streamed from the main process as "note-voice").
 const editorVoice = { state: "idle", waiters: [], base: "", transcript: "", key: "" };
 
@@ -230,6 +230,7 @@ async function load(pending) {
   captureEditor();
   const desk = await window.openflow.dispatch("desk.snapshot");
   if (generation !== loadGeneration) return;
+  if (!state.desk && desk.session?.firstLaunch) state.view = "settings";
   state.desk = desk;
   const settings = desk.settings || {};
   if (!state.draftBubbleElements) {
@@ -243,11 +244,6 @@ async function load(pending) {
   }
   if (state.draftVoiceNote === null) {
     state.draftVoiceNote = settings.voiceNoteButton !== false;
-  }
-  if ((pending && pending.onboarding) || !settings.onboardingDone || !settings.aiFeaturesOnboardingDone) {
-    state.onboardingStep = "ai-features";
-  } else {
-    state.onboardingStep = null;
   }
   if (pending && pending.newDraftPad) {
     state.view = "notes";
@@ -266,27 +262,31 @@ async function load(pending) {
       const editor = document.querySelector("#editor");
       if (editor) editor.dataset.id = "";
     }
-  } else if (settings.onboardingDone && ((pending && pending.askKey) || (settings.sttEngine === "openai" && !settings.hasKey))) {
-    if (!settings.hasKey) {
-      state.view = "settings";
-      state.askKey = true;
-      state.editor = null;
-    }
+  } else if (!settings.hasKey && (pending?.askKey || settings.sttEngine === "openai")) {
+    state.view = "settings";
+    state.askKey = true;
+    state.editor = null;
   }
   if (settings.hasKey) state.askKey = false;
-  const apiKeyDraft = document.querySelector("#api-key")?.value || "";
+  const previousKey = document.querySelector("#api-key");
+  const apiKeyDraft = previousKey?.value || "";
+  const keyWasFocused = previousKey && document.activeElement === previousKey;
   if (pending?.parakeetDownload) state.view = "settings";
   render();
-  if (apiKeyDraft && !settings.hasKey && state.apiKeyBusy !== "removing" && document.querySelector("#api-key")) {
-    document.querySelector("#api-key").value = apiKeyDraft;
+  const key = document.querySelector("#api-key");
+  if (apiKeyDraft && !settings.hasKey && state.apiKeyBusy !== "removing" && key) {
+    key.value = apiKeyDraft;
     updateApiKeyControls();
   }
-  // Focus the key field only when the app explicitly asks for a key (window opened
-  // for a missing key), never on the reloads that follow every settings click.
-  if (pending?.askKey && state.askKey && state.view === "settings" && !state.onboardingStep) {
-    const key = document.querySelector("#api-key");
-    if (key) key.focus();
-  }
+  if (pending?.askKey && state.askKey && key) focusApiKey();
+  else if (keyWasFocused) key?.focus({ preventScroll: true });
+}
+
+function focusApiKey() {
+  const key = document.querySelector("#api-key");
+  if (!key) return;
+  key.closest(".api-key-block").scrollIntoView({ block: "center" });
+  key.focus({ preventScroll: true });
 }
 
 async function saveApiKey() {
@@ -297,7 +297,7 @@ async function saveApiKey() {
   state.apiKeyBusy = "saving"; state.apiKeyError = "";
   updateApiKeyControls();
   try {
-    const result = await window.openflow.dispatch("settings.save", { apiKey: value, onboardingDone: true });
+    const result = await window.openflow.dispatch("settings.save", { apiKey: value });
     if (result.keyError) state.apiKeyError = result.keyError;
     else {
       key.value = "";
@@ -368,7 +368,6 @@ function render() {
   paintCommandEditor();
   paintCommandWizard();
   paintIconPicker();
-  paintOnboarding();
   paintConfirmModal();
 
   if (state.view === "settings") refreshAudioInputs().catch(() => {});
@@ -675,11 +674,32 @@ function sttInfoIcon(active) {
   return `<svg width="9" height="9" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><circle cx="8" cy="3.5" r="1.5"/><rect x="6.5" y="7" width="3" height="6" rx="1"/></svg>`;
 }
 
-function parakeetDownloadButton(model) {
-  if (model.installed) return "";
-  const busy = Boolean(model.downloading);
-  const label = busy ? "Downloading Parakeet model" : "Download Parakeet v3 model";
-  return `<button type="button" class="engine-download-btn${busy ? " is-downloading" : ""}" data-parakeet-download title="${label}" aria-label="${label}"${busy ? " disabled" : ""}><svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 2v6m-3-3 3 3 3-3M2 9v2h8V9"/></svg><span data-download-label>${busy ? "Downloading" : "Download"}</span></button>`;
+function parakeetCardStatus(model, sttEngine) {
+  if (model.installed) return sttEngine === "parakeet" ? "selected" : "available";
+  return model.downloading || state.modelDownloadStarting ? "downloading" : "download";
+}
+
+function parakeetCardStatusHtml(status) {
+  if (status === "selected") return selectedCheckHtml(true);
+  if (status === "downloading") return '<span class="engine-download-spinner" role="status" aria-label="Downloading Parakeet v3"></span>';
+  if (status === "download") return '<button type="button" class="engine-download-btn" data-parakeet-download title="Download Parakeet v3" aria-label="Download Parakeet v3"><svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 2v6m-3-3 3 3 3-3M2 9v2h8V9"/></svg></button>';
+  return "";
+}
+
+async function startParakeetDownload() {
+  const model = state.desk?.settings?.parakeet;
+  if (!model || model.installed || model.downloading || state.modelDownloadStarting) return;
+  state.modelDownloadStarting = true;
+  paintModelProgress(model);
+  try {
+    const result = await window.openflow.dispatch("parakeet.download");
+    state.modelDownloadStarting = false;
+    paintModelProgress(result.parakeet);
+  } catch {
+    state.modelDownloadStarting = false;
+    paintModelProgress(state.desk.settings.parakeet);
+    await load();
+  }
 }
 
 // Blue check on the engine that is currently selected for dictation.
@@ -689,15 +709,6 @@ function selectedCheckHtml(selected) {
 
 function modelDownloadPercent(progress) {
   return Math.max(0, Math.min(100, Math.trunc(Number(progress?.percent) || 0)));
-}
-
-function modelProgressHtml(model) {
-  const progress = model.progress || {};
-  const visible = model.downloading || (progress.error && !model.installed);
-  const percent = modelDownloadPercent(progress);
-  const text = progress.error ? "Download paused. Click the blue button to retry."
-    : `${Number(progress.downloadedMb || 0).toFixed(1)} / ${Number(progress.totalMb || 639.5).toFixed(1)} MB${progress.phase === "retrying" ? " · Reconnecting…" : progress.phase === "verifying" ? " · Verifying…" : ""}`;
-  return `<div class="model-progress" data-model-progress${visible ? "" : " hidden"}><div class="model-progress-track" role="progressbar" aria-label="Parakeet model download" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${percent}"><span data-model-progress-fill style="width:${percent}%"></span></div><span class="model-progress-text" data-model-progress-text role="status">${esc(text)}</span></div>`;
 }
 
 // Reference language medians, not a device-specific accuracy measurement.
@@ -765,33 +776,76 @@ function engineLanguageHtml() {
   return `<span class="engine-multilingual"><svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><circle cx="8" cy="8" r="6"></circle><ellipse cx="8" cy="8" rx="2.6" ry="6"></ellipse><path d="M2 8h12"></path></svg><span class="engine-multilingual-label">Multilingual</span></span>`;
 }
 
-// The download button only appears in onboarding; in Settings, choosing the card
-// downloads the model after confirmation.
-function parakeetCardHtml(sttEngine, onboarding = false) {
+function parakeetCardHtml(sttEngine) {
   const model = state.desk?.settings?.parakeet || {};
-  // Parakeet only counts as chosen once its model is downloaded or downloading.
-  const isChecked = sttEngine === "parakeet" && Boolean(model.installed || model.downloading);
+  const status = parakeetCardStatus(model, sttEngine);
   const isPinned = Boolean(state.sttInfoParakeet);
-  const controls = active => `<div class="engine-actions">${onboarding ? parakeetDownloadButton(model) : ""}${selectedCheckHtml(isChecked)}<button type="button" class="engine-info-btn${active ? " active" : ""}" data-stt-info="parakeet" title="${active ? "Close details" : "Model details"}" aria-label="${active ? "Close details" : "Model details"}">${sttInfoIcon(active)}</button></div>`;
-  return `<div role="radio" tabindex="0" class="engine-option${isPinned ? " is-pinned" : ""}" data-stt-select="parakeet" aria-checked="${isChecked ? "true" : "false"}"><div class="engine-normal-view"><div class="engine-head"><strong>Parakeet v3 <span class="engine-subtitle">(Open-Source)</span></strong>${controls(false)}</div><p>${model.installed || model.downloading ? "Free, private dictation on your PC." : "Free offline dictation. Download the model to get started."}</p>${engineLanguageHtml()}</div><div class="engine-info-view"><div class="engine-info-head"><div class="engine-info-meta"><strong class="engine-info-title">Parakeet v3</strong><span class="engine-info-tagline">${model.device === "gpu" ? "On your GPU · 2.4 GB" : "On your CPU · 640 MB"}</span></div>${controls(true)}</div>${parakeetMetricsHtml(model)}</div>${onboarding ? modelProgressHtml(model) : ""}</div>`;
+  const controls = active => `<div class="engine-actions"><span class="engine-model-status" data-parakeet-status="${status}">${parakeetCardStatusHtml(status)}</span><button type="button" class="engine-info-btn${active ? " active" : ""}" data-stt-info="parakeet" title="${active ? "Close details" : "Model details"}" aria-label="${active ? "Close details" : "Model details"}">${sttInfoIcon(active)}</button></div>`;
+  return `<div role="radio" tabindex="0" class="engine-option${isPinned ? " is-pinned" : ""}" data-stt-select="parakeet" aria-checked="${status === "selected"}"><div class="engine-normal-view"><div class="engine-head"><strong>Parakeet v3 <span class="engine-subtitle">(Open-Source)</span></strong>${controls(false)}</div><p>${parakeetCardDescription(status)}</p>${engineLanguageHtml()}</div><div class="engine-info-view"><div class="engine-info-head"><div class="engine-info-meta"><strong class="engine-info-title">Parakeet v3</strong><span class="engine-info-tagline">${model.device === "gpu" ? "On your GPU · 2.4 GB" : "On your CPU · 640 MB"}</span></div>${controls(true)}</div>${parakeetMetricsHtml(model)}</div></div>`;
 }
 
-function sttCardsHtml(sttEngine, onboarding = false) {
-  const model = state.desk?.settings?.parakeet || {};
-  return `<div class="engine-grid${onboarding && (model.downloading || (model.progress?.error && !model.installed)) ? " has-model-progress" : ""}" role="radiogroup" aria-label="Speech-to-Text Engine">${parakeetCardHtml(sttEngine, onboarding)}${openaiCardHtml(sttEngine)}</div>`;
+function parakeetCardDescription(status) {
+  return status === "download" ? "Free offline dictation. Download the model to get started." : "Free, private dictation on your PC.";
+}
+
+function sttCardsHtml(sttEngine) {
+  return `<div class="engine-grid" role="radiogroup" aria-label="Speech-to-Text Engine">${parakeetCardHtml(sttEngine)}${openaiCardHtml(sttEngine)}</div>`;
 }
 
 let benchmarkNoticeHideTimer;
 let benchmarkCountdown;
 let benchmarkCountdownDevice;
 let benchmarkCountdownSeconds = Infinity;
+
+function setSetupNoticeVisible(notice, name, visible) {
+  if (notice.hidden === !visible) return;
+  notice.hidden = !visible;
+  if (!visible || soundedSetupNotices.has(name)) return;
+  soundedSetupNotices.add(name);
+  if (state.desk.settings.sounds !== false) {
+    const cue = new Audio("sounds/setup-info.wav");
+    cue.volume = 0.55;
+    cue.play().catch(() => {});
+  }
+}
+
+function paintSetupNotices(model, downloading) {
+  const shownAt = state.desk?.session?.shownAt;
+  if (!shownAt) return;
+  const remaining = shownAt + SETUP_NOTICE_DELAY_MS - Date.now();
+  if (remaining > 0 && setupNoticeTimer === undefined) {
+    setupNoticeTimer = setTimeout(() => {
+      setupNoticeTimer = undefined;
+      const currentModel = state.desk?.settings.parakeet;
+      paintSetupNotices(currentModel, currentModel && parakeetCardStatus(currentModel) === "downloading");
+    }, remaining);
+  }
+  const { settings } = state.desk;
+  const canShow = name => remaining <= 0 && !document.hidden
+    && !dismissedSetupNotices.has(name) && !settings.setupNoticesDismissed?.[name];
+  const notice = document.querySelector("#parakeet-notice");
+  const showParakeet = Boolean(model && !model.installed && !downloading && canShow("parakeet"));
+  if (showParakeet) {
+    const paused = Boolean(model.progress?.error);
+    const label = paused ? "Parakeet v3 download paused." : "Download Parakeet v3 for offline dictation.";
+    const message = notice.querySelector("#parakeet-notice-message");
+    if (message.textContent !== label) message.textContent = label;
+    notice.querySelector("[data-parakeet-download]").textContent = paused ? "Retry" : "Download";
+  }
+  setSetupNoticeVisible(notice, "parakeet", showParakeet);
+  const cpuMeasured = ["measured", "provisional"].includes(model?.speeds?.cpu?.state);
+  setSetupNoticeVisible(document.querySelector("#api-key-notice"), "apiKey",
+    Boolean(model?.installed && cpuMeasured && !settings.hasKey && canShow("apiKey")));
+}
+
 function paintSpeechNotice(model) {
   const notice = document.querySelector("#benchmark-notice");
   const message = document.querySelector("#benchmark-notice-message");
   const time = document.querySelector("#benchmark-notice-time");
   const device = ["cpu", "gpu"].find(target => model?.speeds?.[target]?.state === "measuring");
   const download = model?.progress;
-  const showDownload = !state.onboardingStep && !model?.installed && (model?.downloading || download?.error);
+  const showDownload = model && parakeetCardStatus(model) === "downloading";
+  paintSetupNotices(model, showDownload);
   clearInterval(benchmarkCountdown);
   if (!device && !showDownload) {
     // Let the next GPU status replace the CPU notice during the handoff.
@@ -811,10 +865,9 @@ function paintSpeechNotice(model) {
   benchmarkNoticeHideTimer = undefined;
   if (notice.hidden) notice.hidden = false;
   if (showDownload) {
-    const label = download?.error ? "Parakeet v3 download paused" : "Downloading Parakeet v3";
+    const label = "Downloading Parakeet v3";
     if (message.textContent !== label) message.textContent = label;
-    time.textContent = download?.error ? "Retry in Settings"
-      : download?.phase === "retrying" ? "Reconnecting…"
+    time.textContent = download?.phase === "retrying" ? "Reconnecting…"
       : download?.phase === "verifying" ? "Verifying…"
       : `${modelDownloadPercent(download)}%`;
     return;
@@ -850,35 +903,26 @@ function paintSpeechNotice(model) {
 }
 
 function paintModelProgress(model) {
-  paintSpeechNotice(model);
   if (!state.desk) return;
-  const wasInstalled = Boolean(state.desk.settings.parakeet?.installed);
+  paintSpeechNotice(model);
   const previousDevice = state.desk.settings.parakeet?.device;
   state.desk.settings.parakeet = model;
-  document.querySelectorAll('[data-stt-select="parakeet"]').forEach(card => {
-    card.querySelectorAll('[data-parakeet-download]').forEach(button => {
-      button.disabled = Boolean(model.downloading);
-      button.classList.toggle('is-downloading', Boolean(model.downloading));
-      const text = button.querySelector('[data-download-label]');
-      if (text) text.textContent = model.downloading ? 'Downloading' : 'Download';
+  const { sttEngine } = state.desk.settings;
+  const card = document.querySelector('[data-stt-select="parakeet"]');
+  if (card && previousDevice !== model.device) card.outerHTML = parakeetCardHtml(sttEngine);
+  else if (card) {
+    const status = parakeetCardStatus(model, sttEngine);
+    card.querySelectorAll("[data-parakeet-status]").forEach(control => {
+      if (control.dataset.parakeetStatus === status) return;
+      control.dataset.parakeetStatus = status;
+      control.innerHTML = parakeetCardStatusHtml(status);
     });
-    const progress = card.querySelector('[data-model-progress]');
-    if (progress) progress.outerHTML = modelProgressHtml(model);
-    const metrics = card.querySelector(".engine-metrics");
-    if (metrics) metrics.outerHTML = parakeetMetricsHtml(model);
-    if (card.closest("#onboarding")) {
-      card.closest(".engine-grid")?.classList.toggle("has-model-progress", Boolean(model.downloading || (model.progress?.error && !model.installed)));
-    } else if (!model.installed) {
-      card.querySelector(".engine-normal-view p").textContent = model.downloading
-        ? "Free, private dictation on your PC." : "Free offline dictation. Download the model to get started.";
-    }
-  });
-  if (previousDevice !== model.device) document.querySelectorAll('[data-stt-select="parakeet"]').forEach(card => {
-    card.outerHTML = parakeetCardHtml(state.desk.settings.sttEngine, Boolean(card.closest("#onboarding")));
-  });
+    card.setAttribute("aria-checked", String(status === "selected"));
+    card.querySelector(".engine-normal-view p").textContent = parakeetCardDescription(status);
+    card.querySelector(".engine-metrics").outerHTML = parakeetMetricsHtml(model);
+  }
   document.querySelectorAll("[data-processing-speeds]").forEach(row => { row.outerHTML = processingSpeedsHtml(state.desk.settings); });
   paintGpuSwitch();
-  if (wasInstalled !== Boolean(model.installed) || (!model.downloading && model.progress?.error)) load().catch(() => {});
 }
 
 function openaiCardHtml(sttEngine) {
@@ -1023,17 +1067,17 @@ function apiKeyRetry(settings) {
 }
 
 async function retryApiKey() {
-  if (state.onboardingBusy) return;
-  state.onboardingBusy = true;
-  state.onboardingError = "";
-  document.querySelectorAll("[data-api-key-retry]").forEach(button => { button.disabled = true; button.textContent = "Checking…"; });
+  if (state.apiKeyBusy) return;
+  state.apiKeyBusy = "checking";
+  state.apiKeyError = "";
+  updateApiKeyControls();
+  const button = document.querySelector("[data-api-key-retry]");
+  button.disabled = true;
+  button.textContent = "Checking…";
   try {
-    const result = await window.openflow.dispatch("settings.verifyKey");
-    if (result.settings.hasWorkingKey) {
-      state.onboardingKey = "";
-    }
+    await window.openflow.dispatch("settings.verifyKey");
   } finally {
-    state.onboardingBusy = false;
+    state.apiKeyBusy = "";
     await load();
   }
 }
@@ -1173,14 +1217,14 @@ async function performGpuSwitch() {
   if (!state.gpuFlow) document.querySelector("[data-gpu-toggle]")?.focus();
 }
 
-function improvementSwitches(settings, prefix = "", compact = false) {
+function improvementSwitches(settings) {
   const ready = Boolean(settings.hasWorkingKey);
   const options = (settings.textImprovementModels || []).map(model => ({value:model.id,label:`${model.label} · ${model.tier}`}));
-  const modelRow = compact ? "" : `<div class="mode-toggle-card improvement-switch-row improvement-model-row"><div class="improvement-switch-copy mode-toggle-copy"><div class="improvement-switch-heading"><label for="improvement-model"><strong>Text model</strong></label></div><p id="improvement-model-help">Used for both notes and dictation.</p></div>${OpenflowSelect.html({id:"improvement-model",key:"text-model",label:"Text model",value:settings.noteImproveModel,options,describedBy:"improvement-model-help"})}</div>`;
-  return `<div class="improvement-switches">${compact ? "" : '<div class="section-label">Notes &amp; Dictation</div>'}${compact ? "" : gpuSwitchHtml(settings)}${[
-    ["Improve Notes", "note-improve", settings.noteImproveEnabled !== false, compact ? "Polish and rewrite notes using the sparkle button." : "Rewrite and polish your notes with AI. Use the sparkle button inside a note."],
-    ["Improve Dictation", "dictation-cleanup", settings.dictationCleanupEnabled === true, compact ? "Compress or polish dictated text before pasting. Choose Compact or Polish in the bubble." : "Compress dictated text without losing meaningful information before pasting. Choose Original, Compact dictation, or Polish dictation from the bubble menu."],
-  ].map(([label, feature, enabled, description]) => { const usable = ready; return `<div class="mode-toggle-card improvement-switch-row"><div class="improvement-switch-copy mode-toggle-copy"><div class="improvement-switch-heading"><strong>${label}</strong><span class="api-only">(API only)</span></div><p id="${prefix}${feature}-help">${description}</p></div><button type="button" class="switch-btn" role="switch" data-${feature}-enabled aria-checked="${usable && enabled}" aria-label="${label}" aria-describedby="${prefix}${feature}-help"${usable ? "" : " disabled"}><span class="switch-thumb"></span></button></div>`; }).join("")}${modelRow}</div>`;
+  const modelRow = `<div class="mode-toggle-card improvement-switch-row improvement-model-row"><div class="improvement-switch-copy mode-toggle-copy"><div class="improvement-switch-heading"><label for="improvement-model"><strong>Text model</strong></label></div><p id="improvement-model-help">Used for both notes and dictation.</p></div>${OpenflowSelect.html({id:"improvement-model",key:"text-model",label:"Text model",value:settings.noteImproveModel,options,describedBy:"improvement-model-help"})}</div>`;
+  return `<div class="improvement-switches"><div class="section-label">Notes &amp; Dictation</div>${gpuSwitchHtml(settings)}${[
+    ["Improve Notes", "note-improve", settings.noteImproveEnabled !== false, "Rewrite and polish your notes with AI. Use the sparkle button inside a note."],
+    ["Improve Dictation", "dictation-cleanup", settings.dictationCleanupEnabled === true, "Compress dictated text without losing meaningful information before pasting. Choose Original, Compact dictation, or Polish dictation from the bubble menu."],
+  ].map(([label, feature, enabled, description]) => `<div class="mode-toggle-card improvement-switch-row"><div class="improvement-switch-copy mode-toggle-copy"><div class="improvement-switch-heading"><strong>${label}</strong><span class="api-only">(API only)</span></div><p id="${feature}-help">${description}</p></div><button type="button" class="switch-btn" role="switch" data-${feature}-enabled aria-checked="${ready && enabled}" aria-label="${label}" aria-describedby="${feature}-help"${ready ? "" : " disabled"}><span class="switch-thumb"></span></button></div>`).join("")}${modelRow}</div>`;
 }
 
 function paintCommandEditor() {
@@ -1502,62 +1546,6 @@ function finishEditorVoice() {
   return done;
 }
 
-function paintOnboarding() {
-  const host = document.querySelector("#onboarding");
-  if (!host) return;
-  if (!state.onboardingStep) {
-    host.hidden = true;
-    host.innerHTML = "";
-    return;
-  }
-  host.hidden = false;
-  const settings = (state.desk && state.desk.settings) || {};
-  const focused = document.activeElement?.id === "ai-onboard-key";
-  host.innerHTML = aiFeaturesOnboardingHtml(settings);
-  const input = host.querySelector("#ai-onboard-key");
-  if (input) { input.value = state.onboardingKey; if (focused && !input.disabled) input.focus(); }
-}
-
-// Continue needs a usable speech engine: Parakeet once its download has started
-// (it keeps loading in the background), gpt-transcribe once a working key is saved.
-function onboardingEngineReady(settings) {
-  if (settings.sttEngine === "openai") return Boolean(settings.hasWorkingKey);
-  const model = settings.parakeet || {};
-  return Boolean(model.installed || model.downloading);
-}
-
-function aiFeaturesOnboardingHtml(settings) {
-  const ready = Boolean(settings.hasWorkingKey);
-  const keyField = !ready ? `<div class="ai-onboarding-key"><label for="ai-onboard-key">OpenAI API key <span class="api-only">(for gpt-transcribe and improvements)</span></label><div class="key-row"><input id="ai-onboard-key" class="onboard-input" type="password" autocomplete="off" spellcheck="false" placeholder="sk-..."${state.onboardingBusy ? " disabled" : ""}><button type="button" class="btn-primary" data-ai-onboard-save-key${state.onboardingBusy ? " disabled" : ""}>${state.onboardingBusy ? "Checking…" : "Save key"}</button></div></div>` : "";
-  const message = state.onboardingError || apiKeyMessage(settings);
-  const hint = onboardingEngineReady(settings) ? "" : settings.sttEngine === "openai" ? "Save a working API key to continue." : "Download the model with the blue button to continue.";
-  return `<div class="onboarding-card ai-onboarding" role="dialog" aria-modal="true" aria-labelledby="ai-onboarding-title"><div><h2 id="ai-onboarding-title">Models</h2><p class="sub">Download the free offline model, or choose gpt-transcribe with your OpenAI API key.</p></div>${sttCardsHtml(settings.sttEngine, true)}${improvementSwitches(settings, "onboard-", true)}${keyField}${message ? `<p class="api-key-status" role="status">${esc(message)}</p>` : ""}${apiKeyRetry(settings)}<div class="onboarding-actions">${hint ? `<span class="onboarding-hint">${hint}</span>` : ""}<button type="button" class="btn-primary" data-ai-onboard-continue${state.onboardingBusy || !onboardingEngineReady(settings) ? " disabled" : ""}>Continue</button></div></div>`;
-}
-
-async function saveOnboardingKey() {
-  if (state.onboardingBusy) return;
-  const value = state.onboardingKey.trim();
-  if (!value) { document.querySelector("#ai-onboard-key")?.focus(); return; }
-  state.onboardingBusy = true;
-  state.onboardingError = "";
-  paintOnboarding();
-  try {
-    // First setup: improvements stay off until the user turns them on here.
-    const firstSetup = !state.desk?.settings?.onboardingDone;
-    const patch = firstSetup ? { apiKey: value, noteImproveEnabled: false, dictationCleanupEnabled: false } : { apiKey: value };
-    const result = await window.openflow.dispatch("settings.save", patch);
-    if (result.keyError) state.onboardingError = result.keyError;
-    if (!result.keyError && result.settings.hasWorkingKey) {
-      state.onboardingKey = "";
-    }
-  } catch {
-    state.onboardingError = "Could not save the API key. Please try again.";
-  } finally {
-    state.onboardingBusy = false;
-    await load();
-  }
-}
-
 function paintConfirmModal() {
   const host = document.querySelector("#confirm-modal");
   if (!host) return;
@@ -1787,13 +1775,32 @@ document.addEventListener("DOMContentLoaded", () => {
   });
 
   document.querySelector("#view").addEventListener("keydown", (event) => {
-    if (event.key === "Enter" || event.key === " ") {
-      const option = event.target.closest(".engine-option");
-      if (option && !event.target.closest(".engine-info-btn")) {
-        event.preventDefault();
-        option.click();
-      }
+    if ((event.key === "Enter" || event.key === " ") && event.target.matches(".engine-option")) {
+      event.preventDefault();
+      event.target.click();
     }
+  });
+
+  document.querySelector("#parakeet-notice [data-parakeet-download]").addEventListener("click", startParakeetDownload);
+  document.querySelector("#desk-notices").addEventListener("click", event => {
+    const button = event.target.closest("[data-dismiss-setup]");
+    if (!button) return;
+    const name = button.dataset.dismissSetup;
+    dismissedSetupNotices.add(name);
+    setSetupNoticeVisible(button.closest(".setup-notice"), name, false);
+    window.openflow.dispatch("desk.dismissSetupNotice", name).catch(() => {});
+  });
+  document.addEventListener("visibilitychange", () => {
+    if (state.desk) paintSpeechNotice(state.desk.settings.parakeet);
+  });
+  document.querySelector("#open-api-key").addEventListener("click", () => {
+    if (state.view !== "settings") {
+      captureEditor();
+      stopEditorVoice();
+      state.view = "settings";
+      render();
+    }
+    focusApiKey();
   });
 
   document.querySelector("#view").addEventListener("click", async (event) => {
@@ -1891,15 +1898,8 @@ document.addEventListener("DOMContentLoaded", () => {
       return;
     }
 
-    const modelDownload = event.target.closest("[data-parakeet-download]");
-    if (modelDownload && window.openflow) {
-      event.preventDefault();
-      event.stopPropagation();
-      if (!modelDownload.disabled) {
-        modelDownload.disabled = true;
-        try { const result = await window.openflow.dispatch("parakeet.download"); paintModelProgress(result.parakeet); }
-        catch { await load(); }
-      }
+    if (event.target.closest("[data-parakeet-download]")) {
+      await startParakeetDownload();
       return;
     }
 
@@ -1921,11 +1921,6 @@ document.addEventListener("DOMContentLoaded", () => {
     if (sttSelect && window.openflow) {
       if (sttSelect.getAttribute("aria-disabled") === "true") return;
       const nextEngine = sttSelect.dataset.sttSelect === "openai" ? "openai" : "parakeet";
-      if (state.onboardingStep === "ai-features") {
-        await window.openflow.dispatch("settings.save", { sttEngine: nextEngine });
-        await load();
-        return;
-      }
       state.confirmDeleteId = null;
       state.confirmSttEngine = nextEngine;
       paintConfirmModal();
@@ -2121,10 +2116,10 @@ document.addEventListener("DOMContentLoaded", () => {
     if (event.target.closest("[data-confirm-stt-ok]") && state.confirmSttEngine) {
       const nextEngine = state.confirmSttEngine;
       state.confirmSttEngine = null;
-      await window.openflow.dispatch("settings.save", { sttEngine: nextEngine, onboardingDone: true });
+      await window.openflow.dispatch("settings.save", { sttEngine: nextEngine });
       if (nextEngine === "parakeet") state.askKey = false;
       const model = state.desk?.settings?.parakeet || {};
-      if (nextEngine === "parakeet" && !model.installed && !model.downloading) await window.openflow.dispatch("parakeet.download").catch(() => {});
+      if (nextEngine === "parakeet" && !model.installed) await startParakeetDownload();
       await load();
       return;
     }
@@ -2475,81 +2470,6 @@ document.addEventListener("DOMContentLoaded", () => {
       const saveBtn = document.querySelector("#editor-save");
       if (saveBtn && !saveBtn.disabled) saveBtn.click();
     }
-  });
-
-  document.querySelector("#onboarding").addEventListener("click", async (event) => {
-    if (event.target.closest("[data-api-key-retry]")) { await retryApiKey(); return; }
-    if (state.onboardingBusy) return;
-    const modelDownload = event.target.closest("[data-parakeet-download]");
-    if (modelDownload) {
-      // Downloading the offline model is the explicit choice of Parakeet.
-      if (modelDownload.disabled) return;
-      modelDownload.disabled = true;
-      try {
-        await window.openflow.dispatch("settings.save", { sttEngine: "parakeet" });
-        await window.openflow.dispatch("parakeet.download");
-      } finally { await load(); }
-      return;
-    }
-    const sttInfo = event.target.closest("[data-stt-info]");
-    if (sttInfo) {
-      if (sttInfo.dataset.sttInfo === "parakeet") state.sttInfoParakeet = !state.sttInfoParakeet;
-      else if (state.desk?.settings?.hasWorkingKey) state.sttInfoOpenai = !state.sttInfoOpenai;
-      else return;
-      paintOnboarding();
-      return;
-    }
-    const sttSelect = event.target.closest("[data-stt-select]");
-    if (sttSelect) {
-      if (sttSelect.getAttribute("aria-disabled") === "true") return;
-      const engine = sttSelect.dataset.sttSelect === "openai" ? "openai" : "parakeet";
-      await window.openflow.dispatch("settings.save", { sttEngine: engine });
-      await load();
-      if (engine === "openai") document.querySelector("#ai-onboard-key")?.focus();
-      return;
-    }
-    const settings = (state.desk && state.desk.settings) || {};
-    const feature = event.target.closest("[data-note-improve-enabled], [data-dictation-cleanup-enabled]");
-    if (feature) {
-      if (!settings.hasWorkingKey || feature.disabled || state.onboardingBusy) return;
-      const note = feature.hasAttribute("data-note-improve-enabled");
-      const field = note ? "noteImproveEnabled" : "dictationCleanupEnabled";
-      const enabled = !settings[field];
-      const patch = { [field]: enabled };
-      if (!note && enabled && settings.dictationCleanupMode === "raw") patch.dictationCleanupMode = "compact";
-      await window.openflow.dispatch("settings.save", patch);
-      await load();
-      return;
-    }
-    if (event.target.closest("[data-ai-onboard-save-key]")) { await saveOnboardingKey(); return; }
-    if (event.target.closest("[data-ai-onboard-continue]")) {
-      if (!onboardingEngineReady(settings)) return;
-      await window.openflow.dispatch("settings.save", { onboardingDone: true, aiFeaturesOnboardingDone: true, noteImproveOnboardingDone: true, noteImproveOnboardingRelease: NOTE_IMPROVE_ONBOARDING_RELEASE });
-      if (settings.sttEngine !== "openai") state.view = "settings";
-      state.onboardingStep = null;
-      state.onboardingKey = "";
-      state.onboardingError = "";
-      await load();
-      return;
-    }
-
-
-  });
-
-  document.querySelector("#onboarding").addEventListener("input", event => {
-    if (event.target.matches("#ai-onboard-key")) state.onboardingKey = event.target.value;
-  });
-  document.querySelector("#onboarding").addEventListener("keydown", async (event) => {
-    if (event.key === "Enter" && event.target.closest("#ai-onboard-key")) {
-      event.preventDefault();
-      document.querySelector("[data-ai-onboard-save-key]")?.click();
-      return;
-    }
-    if ((event.key === "Enter" || event.key === " ") && event.target.matches(".engine-option")) {
-      event.preventDefault();
-      event.target.click();
-    }
-
   });
 
   if (!window.openflow) return;

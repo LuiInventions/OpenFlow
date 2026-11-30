@@ -24,7 +24,8 @@ app.whenReady().then(async()=>{
       .replace("const apiFetch = (...args) => electronNet.fetch(...args);","const apiFetch = (...args) => global.__openflowTestFetch(...args);");
     loaded._compile(source+`
       store=createStore(path.join(app.getPath("userData"),"openflow.json"));
-      store.updateSettings({onboardingDone:true,aiFeaturesOnboardingDone:true,noteImproveOnboardingDone:true,noteImproveOnboardingRelease:"1.5.6"});
+      store.updateSettings({noteImproveOnboardingDone:true,noteImproveOnboardingRelease:"1.5.6"});
+      deskSession.shownAt=Date.now()-5000;
       cachedApiKey="";
       const pasted=[],configs=[],keyWrites=[];let rejectNextKeyWrite=false;
       pasteText=async(text,target)=>pasted.push({text,target});
@@ -34,7 +35,7 @@ app.whenReady().then(async()=>{
       module.exports={actions,store,readKey,keyPath,commitTranscript,pasted,configs,keyWrites,setWindow:win=>mainWindow=win,failNextKeyChange:()=>rejectNextKeyWrite=true,setLegacyKey:writeKey,rejectKey:key=>ensureApiKeyStatus().reject(key)};`,filename);
     const api=loaded.exports,gpu=require("../src/gpu"),parakeet=require("../src/parakeet");let device="cpu";
     gpu.status=()=>({available:true,installed:true,checked:true,device:{name:"Test GPU",build:"cuda11"}});gpu.detect=async()=>gpu.status();
-    parakeet.getStatus=()=>({installed:true,state:"ready",device});parakeet.isModelInstalled=()=>true;parakeet.switchDevice=async next=>{device=next;};
+    parakeet.getStatus=()=>({installed:true,state:"ready",device,speeds:{cpu:{state:"measured"}}});parakeet.isModelInstalled=()=>true;parakeet.switchDevice=async next=>{device=next;};
     win=new BrowserWindow({show:false,width:820,height:900,webPreferences:{preload:path.join(root,"electron/preload.cjs"),contextIsolation:true,backgroundThrottling:false}});
     api.setWindow(win);await win.loadFile(path.join(root,"renderer/index.html"));
     const js=async code=>{try{return await win.webContents.executeJavaScript(code);}catch(error){throw new Error(`Renderer check failed: ${code}`,{cause:error});}};
@@ -66,9 +67,6 @@ app.whenReady().then(async()=>{
     assert.equal(await js("state.confirmSttEngine"),null);
     await assert.rejects(api.actions["settings.save"]({sttEngine:"openai"}),/valid API key/);
     assert.equal(api.store.getSettings().sttEngine,"parakeet");
-    await js("state.onboardingStep='ai-features';paintOnboarding();document.querySelector('#onboarding [data-stt-select=openai]').click()");
-    assert.equal(api.store.getSettings().sttEngine,"parakeet","Onboarding cannot select GPT without a saved key");
-    await js("state.onboardingStep=null;render()");
     assert.equal(await js("document.querySelector('#save-key').disabled"),true);
     await js("document.querySelector('#api-key').value='sk-openflow-synthetic-a';document.querySelector('#api-key').dispatchEvent(new Event('input'));document.querySelector('#api-key').dispatchEvent(new Event('change'))");
     await pause(60);assert.equal(api.keyWrites.length,0,"Typing/blur must not save without Save Key or Enter");
@@ -142,18 +140,21 @@ app.whenReady().then(async()=>{
     await until("!state.apiKeyBusy && state.desk.settings.hasKey");assert.equal(api.readKey(),"sk-openflow-synthetic-b");assert.equal(checks,2);assert.deepEqual(api.keyWrites,[true,false,true]);
     await js("document.querySelector('#remove-key').click()");await until("!state.apiKeyBusy && !state.desk.settings.hasKey");
     responseStatus=401;
-    api.store.updateSettings({onboardingDone:false,aiFeaturesOnboardingDone:false});
-    await js("state.onboardingStep='ai-features';state.onboardingKey='sk-onboard-rejected';paintOnboarding();saveOnboardingKey()");
-    await until("!state.onboardingBusy && Boolean(state.onboardingError)");
+    await until("!document.querySelector('#api-key-notice').hidden");
+    await js("state.view='dictate';render();document.querySelector('#open-api-key').click()");
+    assert.equal(await js("document.querySelector('main').dataset.view === 'settings' && document.activeElement.id === 'api-key'"),true);
+    await js("document.querySelector('#api-key').value='sk-onboard-rejected';saveApiKey()");
+    await until("!state.apiKeyBusy && Boolean(state.apiKeyError)");
     assert.equal(fs.existsSync(api.keyPath()),false);
-    assert.equal(await js("document.querySelector('#onboarding [data-stt-select=openai]').getAttribute('aria-disabled')==='true' && document.querySelector('#onboarding [data-note-improve-enabled]').disabled && document.querySelector('#onboarding [data-dictation-cleanup-enabled]').disabled && state.onboardingKey==='sk-onboard-rejected'"),true);
+    assert.equal(await js("!document.querySelector('#api-key-notice').hidden && document.querySelector('[data-note-improve-enabled]').disabled && document.querySelector('[data-dictation-cleanup-enabled]').disabled && document.querySelector('#api-key').value==='sk-onboard-rejected'"),true);
     responseStatus=200;
-    await js("state.onboardingKey='sk-onboard-valid';saveOnboardingKey()");
-    await until("!state.onboardingBusy && state.desk.settings.hasWorkingKey");
-    assert.equal(await js("document.querySelector('#onboarding [data-stt-select=openai]').getAttribute('aria-disabled')==='false' && !document.querySelector('#onboarding [data-note-improve-enabled]').disabled && !document.querySelector('#onboarding [data-dictation-cleanup-enabled]').disabled"),true);
+    await js("document.querySelector('#api-key').value='sk-onboard-valid';saveApiKey()");
+    await until("!state.apiKeyBusy && state.desk.settings.hasWorkingKey");
+    assert.equal(await js("document.querySelector('#api-key-notice').hidden && !document.querySelector('[data-note-improve-enabled]').disabled && !document.querySelector('[data-dictation-cleanup-enabled]').disabled"),true);
+    assert.equal(await js(cardDisabled),false);
     api.rejectKey("sk-onboard-valid");await js("load()");
     assert.equal(api.readKey(),"");assert.equal(fs.existsSync(api.keyPath()),false,"A later rejection removes the saved key");
-    console.log(JSON.stringify({verified:true,parakeetDevices:["cpu","gpu"],cleanupModes:["compact","polished"],improvementRequests:improvements,savedState:true,duplicateSaveBlocked:true,removeClearsStoredKey:true,keyPersistenceFailureRecovery:true,replacementWithEnter:true,rejectedDrafts:[401,403,404,429,503],rejectedLegacyKeyRemoved:true,onboardingValidation:true,revokedKeyRemoved:true,layouts:4,noNetwork:true}));
+    console.log(JSON.stringify({verified:true,parakeetDevices:["cpu","gpu"],cleanupModes:["compact","polished"],improvementRequests:improvements,savedState:true,duplicateSaveBlocked:true,removeClearsStoredKey:true,keyPersistenceFailureRecovery:true,replacementWithEnter:true,rejectedDrafts:[401,403,404,429,503],rejectedLegacyKeyRemoved:true,apiKeyNotice:true,revokedKeyRemoved:true,layouts:4,noNetwork:true}));
     win.destroy();app.exit(0);
   }catch(error){console.error(error);if(win&&!win.isDestroyed())win.destroy();app.exit(1);}
 });

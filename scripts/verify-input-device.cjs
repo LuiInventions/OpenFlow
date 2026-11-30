@@ -23,9 +23,8 @@ app.whenReady().then(async()=>{
     source+='\nmodule.exports={main:()=>mainWindow,overlay:()=>overlayWindow,actions,settings:()=>store.getSettings()};';
     const mod=new Module(filename,module);mod.filename=filename;mod.paths=Module._nodeModulePaths(path.dirname(filename));mod._compile(source,filename);api=mod.exports;
     for(let i=0;i<200&&(!api.overlay()||api.overlay().webContents.isLoading()||api.main().webContents.isLoading());i++)await sleep(20);
-    await api.actions["settings.save"]({onboardingDone:true,aiFeaturesOnboardingDone:true});
     const main=api.main(), overlay=api.overlay();main.show();main.focus();await sleep(200);
-    await main.webContents.executeJavaScript("state.view='settings';state.onboardingStep=null;render();refreshAudioInputs(true)");
+    await main.webContents.executeJavaScript("state.view='settings';render();refreshAudioInputs(true)");
     const devices=await main.webContents.executeJavaScript("(async()=>{const found=await OpenflowAudioInput.enumerate(navigator.mediaDevices,true);return found.filter(device=>device.deviceId && device.deviceId!=='default').map(device=>({id:device.deviceId,label:device.label}));})()");
     if(!devices.length) {console.log(JSON.stringify({verified:true,hardwareInputs:0,liveCapture:false,reason:"No microphone attached"}));app.exit(0);return;}
     const available=[];

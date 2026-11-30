@@ -19,7 +19,7 @@ app.whenReady().then(async () => {
     const loaded = new Module(filename, module); loaded.filename = filename; loaded.paths = Module._nodeModulePaths(path.dirname(filename));
     loaded._compile(fs.readFileSync(filename, "utf8").split("const gotLock = app.requestSingleInstanceLock();")[0] + `
       store = createStore(":memory:");
-      store.updateSettings({onboardingDone:true,aiFeaturesOnboardingDone:true,noteImproveOnboardingDone:true,noteImproveOnboardingRelease:"1.5.6"});
+      store.updateSettings({noteImproveOnboardingDone:true,noteImproveOnboardingRelease:"1.5.6"});
       cachedApiKey = "";
       apiKeyStatus = {ready:()=>false,status:()=>({state:"missing"})};
       textCompletion = {usable:()=>false};
