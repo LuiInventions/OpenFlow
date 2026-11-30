@@ -16,8 +16,17 @@
     <div id="desk-notices" class="desk-notices">
       <div id="benchmark-notice" class="desk-notice benchmark-notice" hidden>
         <span class="desk-notice-icon" aria-hidden="true">i</span>
-        <span id="benchmark-notice-message" role="status"></span>
-        <span id="benchmark-notice-time"></span>
+        <span id="benchmark-notice-message" class="desk-notice-message" role="status"></span>
+        <span id="benchmark-notice-time" class="desk-notice-status"></span>
+      </div>
+      <div id="gpu-progress-notice" class="desk-notice benchmark-notice" hidden>
+        <span class="desk-notice-icon" aria-hidden="true">i</span>
+        <span class="desk-notice-message" role="status"></span>
+        <span class="desk-notice-status"></span>
+        <button type="button" class="desk-notice-action" data-gpu-retry hidden>Retry</button>
+        <button type="button" class="desk-notice-close" data-gpu-error-close aria-label="Dismiss GPU setup error" title="Dismiss" hidden>
+          <svg viewBox="0 0 12 12" width="10" height="10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="m3 3 6 6m0-6L3 9"/></svg>
+        </button>
       </div>
       <div id="parakeet-notice" class="desk-notice setup-notice" hidden>
         <button type="button" class="desk-notice-close" data-dismiss-setup="parakeet" aria-label="Dismiss Parakeet download hint" title="Dismiss">
@@ -33,6 +42,13 @@
         <span role="status">Add an OpenAI API key to use AI features and gpt-transcribe.</span>
         <button type="button" class="desk-notice-action" id="open-api-key">Enter key</button>
       </div>
+      <div id="parakeet-gpu-notice" class="desk-notice setup-notice" hidden>
+        <button type="button" class="desk-notice-close" data-dismiss-setup="parakeetGpu" aria-label="Dismiss Parakeet GPU download hint" title="Dismiss">
+          <svg viewBox="0 0 12 12" width="10" height="10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="m3 3 6 6m0-6L3 9"/></svg>
+        </button>
+        <span role="status"></span>
+        <button type="button" class="desk-notice-action" data-gpu-download>Download</button>
+      </div>
     </div>
     <main>
       <div class="view-head">
@@ -43,6 +59,7 @@
     </main>
   </div>
   <div id="confirm-modal" class="onboarding-backdrop" hidden></div>
+  <div id="gpu-modal" class="onboarding-backdrop" hidden></div>
   <div id="command-modal" class="onboarding-backdrop" hidden></div>
   <div id="icon-picker-modal" class="onboarding-backdrop" hidden></div>
   <script src="note-chrome.js"></script>

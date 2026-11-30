@@ -24,6 +24,9 @@ const BUILDS = {
   cuda11: { label: "CUDA 11.8 · cuDNN 8", minDriver: "522.06", name: `sherpa-onnx-v${VERSION}-win-x64-cuda.tar.bz2`, expectedBytes: 221905418, sha256: "9cc16169fb073ab0acd304ae144ccad21af03e8360921a12285105599f0f692a" },
   cuda12: { label: "CUDA 12.8 · cuDNN 9", minDriver: "572.61", name: `sherpa-onnx-v${VERSION}-cuda-12.x-cudnn-9.x-win-x64-cuda.tar.bz2`, expectedBytes: 310807279, sha256: "11b56076060c109e16d85eba3acfb03f6d0c4a738ecd2a99dd45eb689b2051a4" },
 };
+const MODEL_BYTES = MODEL_FILES.reduce((sum, file) => sum + file.expectedBytes, 0);
+const totalBytesFor = build => BUILDS[build].expectedBytes + MODEL_BYTES + packages[build].reduce((sum, file) => sum + file.expectedBytes, 0);
+const estimateMinutes = bytes => Math.ceil(bytes * 8 / (75_000_000 * 60));
 let detection = { checked: false, available: false, reason: "Checking for a compatible NVIDIA graphics card…", devices: [] };
 let detectionPromise;
 let installing;
@@ -84,9 +87,11 @@ function installed(userData, build = detection.device?.build) {
 function plan(userData) {
   if (!detection.available) throw new Error(detection.reason);
   const build = detection.device.build;
-  const runtime = { ...BUILDS[build], label: "Speech recognition GPU engine", archive: true, url: `https://github.com/k2-fsa/sherpa-onnx/releases/download/v${VERSION}/${BUILDS[build].name}` };
+  const runtime = { ...BUILDS[build], label: "sherpa-onnx GPU engine", archive: true, url: `https://github.com/k2-fsa/sherpa-onnx/releases/download/v${VERSION}/${BUILDS[build].name}` };
   const files = [runtime, ...packages[build], ...MODEL_FILES];
-  return { device: detection.device, build, runtime: BUILDS[build].label, installed: installed(userData), files, totalBytes: files.reduce((sum, f) => sum + f.expectedBytes, 0) };
+  const totalBytes = totalBytesFor(build);
+  const estimatedMinutes = estimateMinutes(totalBytes);
+  return { device: detection.device, build, runtime: BUILDS[build].label, installed: installed(userData), files, totalBytes, estimatedMinutes };
 }
 async function hashMatches(file, expected) {
   try { const h = createHash("sha256"); for await (const chunk of createReadStream(file)) h.update(chunk); return h.digest("hex") === expected; } catch { return false; }
@@ -104,20 +109,10 @@ function archiveMembers(listing) {
   if (entries.some(p => /(^[/\\]|^[A-Za-z]:|(^|[/\\])\.\.([/\\]|$))/.test(p))) throw new Error("The GPU package contains an invalid file path.");
   return entries.filter(p => (/\.dll$/i.test(p) && !/cudnn_(?:adv|cnn|ops)_train64_8\.dll$/i.test(p)) || /licen[sc]e|copying|notice/i.test(path.basename(p)));
 }
-async function withConcurrency(items, limit, task, onError = () => {}) {
-  let next = 0;
-  let error;
-  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, async () => {
-    while (!error && next < items.length) {
-      const item = items[next++];
-      try { await task(item); } catch (caught) { if (!error) { error = caught; onError(error); } }
-    }
-  }));
-  if (error) throw error;
-}
 function install(userData, onProgress = () => {}, options = {}) {
   if (installing) return installing;
   const selected = plan(userData);
+  progress = null;
   controller = new AbortController();
   let lastPublished = {}, lastPublishedAt = 0;
   const activeFiles = new Map();
@@ -146,67 +141,66 @@ function install(userData, onProgress = () => {}, options = {}) {
     await fsp.mkdir(native, { recursive: true });
     // Never leave an earlier receipt marking a partial repair as installed.
     await fsp.unlink(path.join(native, "installed.json")).catch(() => {});
-    let extractionChain = Promise.resolve();
     const report = (file, bytes, phase = "downloading") => {
       received.set(file.name, bytes);
-      if (activeFiles.has(file.name)) activeFiles.set(file.name, { name: file.name, label: file.label, phase, receivedBytes: bytes, totalBytes: file.expectedBytes });
-      publish({ phase: phase === "complete" || phase === "waiting" ? "checking" : phase, label: file.label, currentFile: file.name });
+      const components = file.archive ? [file] : MODEL_FILES;
+      const receivedBytes = components.reduce((sum, component) => sum + (received.get(component.name) || 0), 0);
+      const totalBytes = components.reduce((sum, component) => sum + component.expectedBytes, 0);
+      activeFiles.set(file.name, { name: file.name, label: file.label, phase, receivedBytes, totalBytes });
+      publish({ phase, label: file.label, currentFile: file.name });
     };
-    // Overlap the model download with runtime packages, with two transfers at most.
-    await withConcurrency([...selected.files].sort((a, b) => b.expectedBytes - a.expectedBytes), 2, async file => {
+    for (const file of selected.files) {
       controller.signal.throwIfAborted();
       const receiptPath = path.join(native, `package-${file.sha256}.json`);
       if (file.archive) {
         try {
           const receipt = JSON.parse(await fsp.readFile(receiptPath, "utf8"));
-          if (receipt.sha256 === file.sha256 && receipt.files.length && receipt.files.every(f => fs.statSync(path.join(native, f.name)).size === f.size)) { report(file, file.expectedBytes); return; }
+          if (receipt.sha256 === file.sha256 && receipt.files.length && receipt.files.every(f => fs.statSync(path.join(native, f.name)).size === f.size)) {
+            received.set(file.name, file.expectedBytes);
+            continue;
+          }
         } catch {}
       }
       const destination = path.join(file.archive ? cache : modelDir(userData), file.name);
-      activeFiles.set(file.name, { name: file.name, label: file.label, phase: "checking", receivedBytes: 0, totalBytes: file.expectedBytes });
-      publish({ phase: "checking", label: file.label, currentFile: file.name });
+      report(file, 0, "checking");
       if (!await hashMatches(destination, file.sha256)) await downloadFile({ ...options, url: file.url, destination, expectedBytes: file.expectedBytes, expectedSha256: file.sha256, signal: controller.signal, onProgress: p => {
         estimate.record(file.name, p.receivedBytes, p.phase);
         report(file, p.receivedBytes, p.phase || "downloading");
       } });
-      report(file, file.expectedBytes, file.archive ? "waiting" : "complete");
+      received.set(file.name, file.expectedBytes);
       if (file.archive) {
-        extractionChain = extractionChain.then(async () => {
-          controller.signal.throwIfAborted();
-          report(file, file.expectedBytes, "extracting");
-          const extracted = path.resolve(cache, file.name + ".extracted");
-          if (!extracted.startsWith(path.resolve(cache) + path.sep)) throw new Error("Invalid GPU extraction path.");
-          await fsp.rm(extracted, { recursive: true, force: true });
-          await fsp.mkdir(extracted, { recursive: true });
-          const tar = path.join(process.env.SystemRoot || "C:\\Windows", "System32", "tar.exe");
-          // Pinned, hashed upstream archives only; inspect paths before extraction.
-          const listing = (await run(tar, ["-tf", destination], { windowsHide: true, maxBuffer: 16 * 1024 * 1024, timeout: 60000 })).stdout;
-          const members = archiveMembers(listing);
-          if (!members.length) throw new Error("The GPU package contains no runtime files.");
-          await run(tar, ["-xf", destination, "-C", extracted, ...members], { windowsHide: true, timeout: 180000, signal: controller.signal });
-          const installedFiles = [];
-          for (const source of await walk(extracted)) {
-            if (/\.dll$/i.test(source)) {
-              const name = path.basename(source);
-              await fsp.rename(source, path.join(native, name));
-              installedFiles.push({ name, size: fs.statSync(path.join(native, name)).size });
-            }
-            if (/licen[sc]e|copying|notice/i.test(path.basename(source))) {
-              const licenses = path.join(native, "licenses"); await fsp.mkdir(licenses, { recursive: true });
-              const name = path.join("licenses", file.name + "-" + path.basename(source));
-              await fsp.copyFile(source, path.join(native, name));
-              installedFiles.push({ name, size: fs.statSync(path.join(native, name)).size });
-            }
+        controller.signal.throwIfAborted();
+        report(file, file.expectedBytes, "extracting");
+        const extracted = path.resolve(cache, file.name + ".extracted");
+        if (!extracted.startsWith(path.resolve(cache) + path.sep)) throw new Error("Invalid GPU extraction path.");
+        await fsp.rm(extracted, { recursive: true, force: true });
+        await fsp.mkdir(extracted, { recursive: true });
+        const tar = path.join(process.env.SystemRoot || "C:\\Windows", "System32", "tar.exe");
+        // Pinned, hashed upstream archives only; inspect paths before extraction.
+        const listing = (await run(tar, ["-tf", destination], { windowsHide: true, maxBuffer: 16 * 1024 * 1024, timeout: 60000 })).stdout;
+        const members = archiveMembers(listing);
+        if (!members.length) throw new Error("The GPU package contains no runtime files.");
+        await run(tar, ["-xf", destination, "-C", extracted, ...members], { windowsHide: true, timeout: 180000, signal: controller.signal });
+        const installedFiles = [];
+        for (const source of await walk(extracted)) {
+          if (/\.dll$/i.test(source)) {
+            const name = path.basename(source);
+            await fsp.rename(source, path.join(native, name));
+            installedFiles.push({ name, size: fs.statSync(path.join(native, name)).size });
           }
-          // The extraction tree is disposable and always below this installation's downloads directory.
-          await fsp.rm(extracted, { recursive: true, force: true });
-          await fsp.writeFile(receiptPath, JSON.stringify({ sha256: file.sha256, files: installedFiles }));
-        });
-        await extractionChain;
+          if (/licen[sc]e|copying|notice/i.test(path.basename(source))) {
+            const licenses = path.join(native, "licenses"); await fsp.mkdir(licenses, { recursive: true });
+            const name = path.join("licenses", file.name + "-" + path.basename(source));
+            await fsp.copyFile(source, path.join(native, name));
+            installedFiles.push({ name, size: fs.statSync(path.join(native, name)).size });
+          }
+        }
+        // The extraction tree is disposable and always below this installation's downloads directory.
+        await fsp.rm(extracted, { recursive: true, force: true });
+        await fsp.writeFile(receiptPath, JSON.stringify({ sha256: file.sha256, files: installedFiles }));
       }
       activeFiles.delete(file.name);
-      publish({ phase: activeFiles.size ? "downloading" : "checking", label: "GPU engine and model" });
-    }, error => controller.abort(error));
+    }
     controller.signal.throwIfAborted();
     const localRequire = createRequire(require.resolve("sherpa-onnx-node"));
     const addon = localRequire.resolve("sherpa-onnx-win-x64/sherpa-onnx.node");
@@ -222,6 +216,9 @@ function install(userData, onProgress = () => {}, options = {}) {
     .finally(() => { installing = null; controller = null; });
   return installing;
 }
-function status(userData) { return { ...detection, installed: installed(userData), installing: Boolean(installing), progress }; }
+function status(userData) {
+  const estimatedMinutes = detection.available ? estimateMinutes(totalBytesFor(detection.device.build)) : undefined;
+  return { ...detection, installed: installed(userData), estimatedMinutes, installing: Boolean(installing), progress };
+}
 function cancel() { controller?.abort(new Error("GPU installation paused. You can resume it later.")); }
-module.exports = { detect, status, plan, install, cancel, modelDir, nativeDir, parseDevices, selectDevice, versionAtLeast, archiveMembers, withConcurrency, MODEL_FILES, BUILDS };
+module.exports = { detect, status, plan, install, cancel, modelDir, nativeDir, parseDevices, selectDevice, versionAtLeast, archiveMembers, MODEL_FILES, BUILDS };

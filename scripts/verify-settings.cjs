@@ -17,18 +17,17 @@ app.whenReady().then(async () => {
         for (const installed of [true, false]) {
           const result = await win.webContents.executeJavaScript(`(() => {
             document.documentElement.dataset.theme = ${JSON.stringify(theme)};
-            state.desk = { settings: { parakeet: { installed: ${installed} }, textImprovementModels: [] }, commands: [] };
-            state.draftBubbleElements = ['voice']; state.draftVoiceNote = false;
+            state.desk = { settings: { parakeet: { installed: ${installed} }, textImprovementModels: [], bubbleElements: ['voice'], voiceNoteButton: false }, commands: [] };
             document.querySelector('#view').innerHTML = settingsHtml();
             const cards = [...document.querySelectorAll('.engine-option')].map(card => {
               const r = card.getBoundingClientRect(), label = card.querySelector('.engine-multilingual').getBoundingClientRect();
               return {height:r.height, bottomGap:r.bottom-label.bottom, overflow:card.scrollHeight>card.clientHeight+1};
             });
-            const removed = [...document.querySelectorAll('.removed-elem-btn')].map(button => {
-              const css=getComputedStyle(button);
-              return {background:css.backgroundColor, color:css.color, icons:button.querySelectorAll("svg").length, left:css.paddingLeft, right:css.paddingRight, spans:button.querySelectorAll('span').length, draggable:button.draggable};
+            const removed = [...document.querySelectorAll('[data-shelf-elem]')].map(item => {
+              const icon = item.querySelector('.elem-single, .elem-vnote');
+              return {round:getComputedStyle(icon).borderRadius, background:getComputedStyle(item).backgroundColor, color:getComputedStyle(icon).color, icons:item.querySelectorAll('svg').length, text:item.textContent.trim(), plus:item.querySelector('.elem-plus-btn') !== null, draggable:item.draggable};
             });
-            return { cards, removed, speeds:[...document.querySelectorAll(".engine-metric-row:last-child strong")].map(el=>el.textContent), speedBars:[...document.querySelectorAll(".engine-metric-row:last-child .engine-bar-fill")].map(el=>el.style.width), plus:document.querySelector('.elem-plus-badge')!==null };
+            return { cards, removed, speeds:[...document.querySelectorAll(".engine-metric-row:last-child strong")].map(el=>el.textContent), speedBars:[...document.querySelectorAll(".engine-metric-row:last-child .engine-bar-fill")].map(el=>el.style.width) };
           })()`);
           for (const card of result.cards) {
             assert.ok(!card.overflow, JSON.stringify({width,theme,installed,card}));
@@ -37,14 +36,14 @@ app.whenReady().then(async () => {
           }
           assert.deepEqual(result.speeds,["5–35×","26,0\u00d7"]);
           assert.deepEqual(result.speedBars,["30%","26%"]);
-          assert.equal(result.plus, false);
           assert.equal(result.removed.length, 4);
           for (const item of result.removed) {
-            assert.equal(item.background, "rgb(255, 255, 255)");
-            assert.equal(item.color, "rgb(0, 0, 0)");
-            assert.equal(item.icons, 0);
-            assert.equal(item.left, item.right);
-            assert.equal(item.spans, 1);
+            assert.equal(item.round, "50%");
+            assert.equal(item.background, "rgb(0, 0, 0)");
+            assert.equal(item.color, "rgb(255, 255, 255)");
+            assert.equal(item.icons, 2);
+            assert.equal(item.text, "");
+            assert.equal(item.plus, true);
             assert.equal(item.draggable, true);
           }
           results.push({width,theme,installed,cards:result.cards});

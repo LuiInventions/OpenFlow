@@ -57,22 +57,6 @@ test("GPU setup extracts inference DLLs and licenses without developer or traini
   assert.deepEqual(gpu.archiveMembers("pkg/bin/cudnn64_8.dll\npkg/bin/cudnn_ops_infer64_8.dll\npkg/bin/cudnn_ops_train64_8.dll\npkg/include/cudnn.h\npkg/lib/cudnn.lib\npkg/LICENSE.txt\n"), ["pkg/bin/cudnn64_8.dll", "pkg/bin/cudnn_ops_infer64_8.dll", "pkg/LICENSE.txt"]);
   for (const member of ["../outside.dll", "C:\\outside.dll", "/outside.dll"]) assert.throws(() => gpu.archiveMembers(member), /invalid file path/);
 });
-test("GPU setup limits concurrency and stops queued work after the first failure", async () => {
-  let active = 0, maximum = 0;
-  await gpu.withConcurrency([1, 2, 3, 4], 2, async () => {
-    maximum = Math.max(maximum, ++active);
-    await new Promise(resolve => setImmediate(resolve)); active--;
-  });
-  assert.equal(maximum, 2);
-  const started = []; let failures = 0;
-  await assert.rejects(gpu.withConcurrency([0, 1, 2, 3], 2, async value => {
-    started.push(value);
-    if (!value) throw new Error("Interrupted download");
-    await new Promise(resolve => setImmediate(resolve));
-  }, () => { failures++; }), /Interrupted download/);
-  assert.ok(started.length <= 2); assert.equal(failures, 1);
-});
-
 const device = (compute, driver = "580.00", memoryMb = 8192) => ({ index: 0, name: "NVIDIA test GPU", compute, driver, memoryMb });
 test("GPU package selection covers legacy, modern and Blackwell cards with independent driver floors", () => {
   for (const cc of ["5.0", "5.2", "6.0", "6.1", "7.0"]) assert.equal(gpu.selectDevice(device(cc)).build, "cuda11");
@@ -102,9 +86,11 @@ test("every GPU download is pinned and hashed, including external FP32 encoder w
   for (const f of gpu.MODEL_FILES) { assert.match(f.url, /resolve\/[a-f0-9]{40}\//); assert.match(f.sha256, /^[a-f0-9]{64}$/); }
 });
 
-test("GPU installation reports simultaneous active filenames, bytes and setup phases", async () => {
+test("GPU installation downloads one component at a time and stops after a failure", async () => {
   const filename = path.resolve(__dirname, "../src/gpu.js");
   const realRequire = createRequire(filename), events = [], writes = [];
+  const downloads = [];
+  let active = 0, failAt = 0;
   const dlls = ["onnxruntime.dll", "onnxruntime_providers_cuda.dll", "sherpa-onnx-c-api.dll", "cufft64_10.dll", "cudnn64_8.dll"];
   const missing = () => { throw new Error("Not downloaded yet"); };
   const fakeFs = { readFileSync: missing, statSync: () => ({size:1}), createReadStream: missing };
@@ -124,16 +110,33 @@ test("GPU installation reports simultaneous active filenames, bytes and setup ph
       : name === "node:util" ? {promisify:()=>async(_exe,args)=>({stdout:args[0]==="-tf"?"pkg/bin/onnxruntime.dll\n":"0, Test GPU, 6.1, 560.94, 8192, GPU-test\n"})}
       : name === "node:child_process" ? {execFile:(_exe,args,_options,callback)=>callback(null,args[0]==="-tf"?"pkg/bin/onnxruntime.dll\n":"0, Test GPU, 6.1, 560.94, 8192, GPU-test\n","")}
       : name === "./model-download" ? {downloadFile:async options=>{
+        assert.equal(++active, 1);
+        downloads.push(path.basename(options.destination));
         options.onProgress({receivedBytes:Math.floor(options.expectedBytes/2),phase:"downloading"});
         await new Promise(resolve=>setImmediate(resolve));
+        active--;
+        if (downloads.length === failAt) throw new Error("Interrupted download");
         options.onProgress({receivedBytes:options.expectedBytes,phase:"verifying"});
       }} : realRequire(name),{resolve:realRequire.resolve}),
   },{filename});
   await loaded.exports.detect();
+  const plan = loaded.exports.plan("isolated-profile");
+  assert.equal(plan.estimatedMinutes, loaded.exports.status("isolated-profile").estimatedMinutes);
+  assert.ok(plan.estimatedMinutes > 0);
+  failAt = 2;
+  await assert.rejects(loaded.exports.install("isolated-profile", value=>events.push(value)), /Interrupted download/);
+  assert.equal(downloads.length, 2);
+  assert.equal(events.at(-1).phase, "error");
+  assert.equal(events.at(-1).activeFiles.length, 0);
+  downloads.length = 0;
+  events.length = 0;
+  failAt = 0;
   await loaded.exports.install("isolated-profile",value=>events.push(value));
-  const parallel = events.find(event=>event.activeFiles.filter(file=>file.phase==="downloading").length===2);
-  assert.ok(parallel,"Both concurrent downloads must remain visible");
-  for(const file of parallel.activeFiles){assert.ok(file.name&&file.label);assert.ok(file.receivedBytes>0&&file.totalBytes>file.receivedBytes);}
+  assert.deepEqual(downloads, Array.from(plan.files, file=>file.name));
+  assert.ok(events.every(event=>event.activeFiles.length<=1));
+  const files = events.flatMap(event=>Array.from(event.activeFiles)).filter(file=>file.phase==="downloading");
+  assert.deepEqual(files.map(file=>file.name), downloads);
+  assert.ok(files.every(file=>file.label && file.receivedBytes>0 && file.totalBytes>file.receivedBytes));
   assert.ok(events.some(event=>event.activeFiles.some(file=>file.phase==="verifying")));
   assert.ok(events.some(event=>event.activeFiles.some(file=>file.phase==="extracting")));
   assert.equal(events.at(-1).phase,"complete");assert.equal(events.at(-1).activeFiles.length,0);

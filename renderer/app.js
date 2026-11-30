@@ -26,9 +26,10 @@ const state = {
   apiKeyBusy: "",
   apiKeyError: "",
   modelDownloadStarting: false,
-  draftBubbleElements: null,
-  draftFloatingBubble: null,
-  draftVoiceNote: null,
+  gpuFlow: null,
+  gpuSetupCompleted: false,
+  pendingBubbleSettings: null,
+  bubbleSaveError: "",
   sttInfoParakeet: false,
   sttInfoOpenai: false,
   usageKind: "stt",
@@ -38,6 +39,7 @@ const state = {
   shortcutErrorTimer: 0,
 };
 let loadGeneration = 0;
+let bubbleSaveQueue = Promise.resolve();
 let draggedElemId = null;
 let draggedShelfId = null;
 
@@ -57,14 +59,18 @@ const VOICE_NOTE_DEF = {
   miniIcon: `<svg width="14" height="14" viewBox="0 0 16 16" fill="none"><circle cx="8" cy="8" r="6.1" stroke="currentColor" stroke-width="1.7"></circle><circle cx="8" cy="8" r="2.7" fill="currentColor"></circle></svg>`,
 };
 
+function bubbleBadge(adding) {
+  return `<svg viewBox="0 0 12 12" width="10" height="10" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M3 6h6${adding ? "M6 3v6" : ""}"/></svg>`;
+}
+
 function voiceComboHtml(withVoiceNote, removable) {
   if (!withVoiceNote) {
     return `<div class="elem-voice-combo no-vnote" aria-hidden="true"><div class="elem-mic"><svg width="15" height="15" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="6.25" y="1.75" width="5.5" height="9" rx="2.75"></rect><path d="M3.75 8.25a5.25 5.25 0 0 0 10.5 0M9 13.5V16"></path></svg></div></div>`;
   }
   const minus = removable
-    ? `<button type="button" class="elem-minus-btn elem-minus-vnote" data-vnote-remove title="Remove ${VOICE_NOTE_DEF.name}" aria-label="Remove ${VOICE_NOTE_DEF.name}">−</button>`
+    ? `<button type="button" class="elem-badge elem-minus-vnote" data-vnote-remove title="Remove ${VOICE_NOTE_DEF.name}" aria-label="Remove ${VOICE_NOTE_DEF.name}">${bubbleBadge(false)}</button>`
     : "";
-  return `<div class="elem-voice-combo"><div class="elem-vtrack" aria-hidden="true"></div><div class="elem-vnote" title="${VOICE_NOTE_DEF.name}"><svg width="15" height="15" viewBox="0 0 16 16" fill="none"><circle cx="8" cy="8" r="6.1" stroke="currentColor" stroke-width="1.7"></circle><circle cx="8" cy="8" r="2.7" fill="currentColor"></circle></svg>${minus}</div><div class="elem-mic" aria-hidden="true"><svg width="15" height="15" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="6.25" y="1.75" width="5.5" height="9" rx="2.75"></rect><path d="M3.75 8.25a5.25 5.25 0 0 0 10.5 0M9 13.5V16"></path></svg></div></div>`;
+  return `<div class="elem-voice-combo"><div class="elem-vtrack" aria-hidden="true"></div><div class="elem-vnote" title="${VOICE_NOTE_DEF.name}"${removable ? ' draggable="true" data-voice-note-drag' : ""}>${VOICE_NOTE_DEF.miniIcon}${minus}</div><div class="elem-mic" aria-hidden="true"><svg width="15" height="15" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="6.25" y="1.75" width="5.5" height="9" rx="2.75"></rect><path d="M3.75 8.25a5.25 5.25 0 0 0 10.5 0M9 13.5V16"></path></svg></div></div>`;
 }
 
 
@@ -233,18 +239,6 @@ async function load(pending) {
   if (!state.desk && desk.session?.firstLaunch) state.view = "settings";
   state.desk = desk;
   const settings = desk.settings || {};
-  if (!state.draftBubbleElements) {
-    const defaultElements = DEFAULT_BUBBLE_ELEMENTS;
-    const saved = Array.isArray(settings.bubbleElements) ? [...settings.bubbleElements] : defaultElements;
-    const allValid = ["voice", ...defaultElements, ...((desk.commands || []).map((c) => `cmd:${c.id}`))];
-    state.draftBubbleElements = saved.filter((k) => allValid.includes(k));
-  }
-  if (!state.draftFloatingBubble) {
-    state.draftFloatingBubble = settings.floatingBubble || "active";
-  }
-  if (state.draftVoiceNote === null) {
-    state.draftVoiceNote = settings.voiceNoteButton !== false;
-  }
   if (pending && pending.newDraftPad) {
     state.view = "notes";
     state.askKey = false;
@@ -822,8 +816,14 @@ function paintSetupNotices(model, downloading) {
   const { settings } = state.desk;
   const canShow = name => remaining <= 0 && !document.hidden
     && !dismissedSetupNotices.has(name) && !settings.setupNoticesDismissed?.[name];
+  const gpu = settings.gpu || {};
+  const gpuInProgress = gpu.installing || state.gpuFlow?.stage === "installing";
+  const gpuFailed = state.gpuFlow?.stage === "installError";
+  const gpuNoticeVisible = gpuInProgress || gpuFailed;
+  const speechNoticeVisible = downloading || ["cpu", "gpu"].some(target => model?.speeds?.[target]?.state === "measuring");
+  const hasRoom = !(gpuNoticeVisible && (speechNoticeVisible || !document.querySelector("#benchmark-notice").hidden));
   const notice = document.querySelector("#parakeet-notice");
-  const showParakeet = Boolean(model && !model.installed && !downloading && canShow("parakeet"));
+  const showParakeet = Boolean(model && !model.installed && !downloading && hasRoom && canShow("parakeet"));
   if (showParakeet) {
     const paused = Boolean(model.progress?.error);
     const label = paused ? "Parakeet v3 download paused." : "Download Parakeet v3 for offline dictation.";
@@ -834,9 +834,20 @@ function paintSetupNotices(model, downloading) {
   setSetupNoticeVisible(notice, "parakeet", showParakeet);
   const cpuMeasured = ["measured", "provisional"].includes(model?.speeds?.cpu?.state);
   const gpuCheckPending = ["pending", "measuring"].includes(model?.speeds?.gpu?.state);
-  if (gpuCheckPending) soundedSetupNotices.delete("apiKey");
+  const waitForGpuCheck = gpuCheckPending && !state.gpuSetupCompleted;
+  const apiKeyResolved = settings.hasKey || dismissedSetupNotices.has("apiKey") || settings.setupNoticesDismissed?.apiKey;
+  const gpuOnly = model?.device === "gpu" && (!model.speeds?.cpu || model.speeds.cpu.state === "unavailable");
+  if (gpuInProgress || waitForGpuCheck) soundedSetupNotices.delete("apiKey");
   setSetupNoticeVisible(document.querySelector("#api-key-notice"), "apiKey",
-    Boolean(model?.installed && cpuMeasured && !gpuCheckPending && !settings.hasKey && canShow("apiKey")));
+    Boolean(model?.installed && (cpuMeasured || gpuOnly) && !gpuInProgress && !waitForGpuCheck && !apiKeyResolved && hasRoom && canShow("apiKey")));
+  const gpuNotice = document.querySelector("#parakeet-gpu-notice");
+  const suggestGpu = Boolean(gpu.available && !gpu.installed && !gpuNoticeVisible && cpuMeasured && apiKeyResolved && canShow("parakeetGpu"));
+  if (suggestGpu) {
+    const message = gpuNotice.querySelector("[role=status]");
+    const label = `Parakeet can run up to 20× faster on a compatible NVIDIA GPU. Model and dependencies: about ${gpu.estimatedMinutes} min at 75 Mbps.`;
+    if (message.textContent !== label) message.textContent = label;
+  }
+  setSetupNoticeVisible(gpuNotice, "parakeetGpu", suggestGpu);
 }
 
 function paintSpeechNotice(model) {
@@ -847,6 +858,7 @@ function paintSpeechNotice(model) {
   const download = model?.progress;
   const showDownload = model && parakeetCardStatus(model) === "downloading";
   paintSetupNotices(model, showDownload);
+  paintGpuProgress();
   clearInterval(benchmarkCountdown);
   if (!device && !showDownload) {
     // Let the next GPU status replace the CPU notice during the handoff.
@@ -857,6 +869,7 @@ function paintSpeechNotice(model) {
         benchmarkCountdownDevice = undefined;
         message.textContent = "";
         time.textContent = "";
+        paintSetupNotices(state.desk.settings.parakeet, false);
       }, 150);
     }
     return;
@@ -905,9 +918,9 @@ function paintSpeechNotice(model) {
 
 function paintModelProgress(model) {
   if (!state.desk) return;
-  paintSpeechNotice(model);
   const previousDevice = state.desk.settings.parakeet?.device;
   state.desk.settings.parakeet = model;
+  paintSpeechNotice(model);
   const { sttEngine } = state.desk.settings;
   const card = document.querySelector('[data-stt-select="parakeet"]');
   if (card && previousDevice !== model.device) card.outerHTML = parakeetCardHtml(sttEngine);
@@ -1010,7 +1023,7 @@ function settingsHtml() {
   const sttCard = `<div class="settings-card models-settings-card"><div class="section-label">Models</div>${sttCardsHtml(sttEngine)}${improvementSwitches(settings)}${keyBlock}</div>`;
 
   // Floating Bubble Appearance
-  const bubbleStyle = state.draftFloatingBubble || settings.floatingBubble || "active";
+  const bubbleStyle = bubbleSettings().floatingBubble || "active";
   const bubbleOptions = [
     { id: "active", title: "Active", desc: "Default visible bubble on your desktop" },
     { id: "dimmed", title: "Grayed Out", desc: "Dimmed bubble, highlights on hover" },
@@ -1022,40 +1035,87 @@ function settingsHtml() {
   }).join("");
   const bubbleCard = `<div class="settings-card"><div class="section-label">Floating Bubble Appearance</div><div class="bubble-style-grid" role="radiogroup" aria-label="Floating Bubble Appearance">${bubbleOptionsHtml}</div></div>`;
 
-  // Manage Elements Preview and Customization
+  return `${sttCard}${dictationCard}${styleCard}${bubbleCard}${manageElementsHtml()}`;
+}
+
+function bubbleSettings() {
+  return { ...state.desk.settings, ...state.pendingBubbleSettings };
+}
+
+function currentBubbleElements() {
+  return (bubbleSettings().bubbleElements || DEFAULT_BUBBLE_ELEMENTS).filter(key => getBubbleElementDef(key));
+}
+
+function manageElementsHtml() {
   const allCommands = (state.desk && state.desk.commands) || [];
   const commandKeys = allCommands.map((c) => `cmd:${c.id}`);
   const allKeys = ["voice", "note", "tune", "shot", ...commandKeys];
-  const currentElems = (state.draftBubbleElements || DEFAULT_BUBBLE_ELEMENTS).filter((k) => allKeys.includes(k));
+  const currentElems = currentBubbleElements();
   const removedKeys = allKeys.filter((k) => !currentElems.includes(k));
 
-  const voiceNoteOn = state.draftVoiceNote !== false;
+  const voiceNoteOn = bubbleSettings().voiceNoteButton !== false;
   const previewItemsHtml = currentElems.map((key) => {
     const def = getBubbleElementDef(key);
     if (!def) return "";
     const canRemove = currentElems.length > 1;
     const minusBtn = canRemove
-      ? `<button type="button" class="elem-minus-btn" data-elem-remove="${key}" title="Remove ${esc(def.name)}" aria-label="Remove ${esc(def.name)}">−</button>`
+      ? `<button type="button" class="elem-badge" data-elem-remove="${esc(key)}" title="Remove ${esc(def.name)}" aria-label="Remove ${esc(def.name)}">${bubbleBadge(false)}</button>`
       : "";
     const html = key === "voice" ? voiceComboHtml(voiceNoteOn, true) : def.html;
-    return `<div class="bubble-preview-item" draggable="true" data-elem-id="${key}" title="${esc(def.name)} (drag to reorder)">${minusBtn}${html}</div>`;
+    return `<div class="bubble-preview-item" draggable="true" data-elem-id="${esc(key)}" title="${esc(def.name)} (drag to reorder)">${minusBtn}${html}</div>`;
   }).join("");
 
-  const shelfItems = removedKeys.map((k) => {
-    const def = getBubbleElementDef(k);
-    if (!def) return "";
-    return `<button type="button" class="removed-elem-btn" draggable="true" data-shelf-elem="${k}" data-elem-add="${k}" title="Add back ${esc(def.name)} (click or drag onto the bubble)"><span>${esc(def.name)}</span></button>`;
+  if (!voiceNoteOn && currentElems.includes("voice")) removedKeys.push("vnote");
+  const shelfItems = removedKeys.map(key => {
+    const def = key === "vnote" ? VOICE_NOTE_DEF : getBubbleElementDef(key);
+    const icon = key === "vnote" ? `<div class="elem-vnote" aria-hidden="true">${def.miniIcon}</div>`
+      : key === "voice" ? voiceComboHtml(voiceNoteOn, false) : def.html;
+    const label = `Add back ${esc(def.name)}`;
+    return `<div class="bubble-preview-item" draggable="true" data-shelf-elem="${esc(key)}" title="${label}"><button type="button" class="elem-badge elem-plus-btn" data-elem-add="${esc(key)}" aria-label="${label}">${bubbleBadge(true)}</button>${icon}</div>`;
   });
-  if (!voiceNoteOn && currentElems.includes("voice")) {
-    shelfItems.push(`<button type="button" class="removed-elem-btn" draggable="true" data-shelf-elem="vnote" data-vnote-add title="Add back ${VOICE_NOTE_DEF.name} (click or drop anywhere on the bubble — it snaps back to the mic)"><span>${VOICE_NOTE_DEF.name}</span></button>`);
-  }
   const removedShelfHtml = shelfItems.length > 0
-    ? `<div class="removed-elements-shelf"><div class="shelf-head"><span class="shelf-label">Removed Elements</span></div><div class="removed-elements-list">${shelfItems.join("")}</div></div>`
+    ? `<div class="removed-elements-shelf"><span class="shelf-label">Removed Elements</span><div class="removed-elements-list">${shelfItems.join("")}</div></div>`
     : "";
 
-  const manageCard = `<div class="settings-card manage-elements-card"><div class="section-label">Manage Elements</div><div class="bubble-preview-wrap"><div class="bubble-preview-pill" id="bubble-preview-pill">${previewItemsHtml}</div></div>${removedShelfHtml}<div class="bubble-manage-actions"><button type="button" class="btn-secondary" id="bubble-reset">Reset to Default</button><button type="button" class="btn-primary" id="bubble-save">Save Changes</button></div></div>`;
+  return `<div class="settings-card manage-elements-card"><div class="section-label">Manage Elements</div><div class="bubble-preview-wrap"><div class="bubble-preview-pill" id="bubble-preview-pill">${previewItemsHtml}</div></div>${removedShelfHtml}${state.bubbleSaveError ? '<p class="sub" role="alert">The bubble layout could not be saved. Try again.</p>' : ""}</div>`;
+}
 
-  return `${sttCard}${dictationCard}${styleCard}${bubbleCard}${manageCard}`;
+function paintManageElements() {
+  const card = document.querySelector(".manage-elements-card");
+  if (card) card.outerHTML = manageElementsHtml();
+}
+
+function saveBubbleSettings(patch) {
+  const pending = { ...state.pendingBubbleSettings, ...patch };
+  state.pendingBubbleSettings = pending;
+  state.bubbleSaveError = "";
+  paintManageElements();
+  bubbleSaveQueue = bubbleSaveQueue.then(async () => {
+    try {
+      const { settings } = await window.openflow.dispatch("settings.save", patch);
+      for (const key of Object.keys(patch)) state.desk.settings[key] = settings[key];
+    } catch {
+      state.bubbleSaveError = "Could not save bubble layout";
+    } finally {
+      if (state.pendingBubbleSettings === pending) state.pendingBubbleSettings = null;
+      if (state.bubbleSaveError) paintManageElements();
+    }
+  });
+}
+
+function addBubbleElement(key, before) {
+  if (key === "vnote") { saveBubbleSettings({ voiceNoteButton: true }); return; }
+  const list = currentBubbleElements();
+  if (list.includes(key)) return;
+  const index = list.indexOf(before);
+  list.splice(index === -1 ? list.length : index, 0, key);
+  saveBubbleSettings({ bubbleElements: list });
+}
+
+function removeBubbleElement(key) {
+  if (key === "vnote") { saveBubbleSettings({ voiceNoteButton: false }); return; }
+  const list = currentBubbleElements();
+  if (list.length > 1) saveBubbleSettings({ bubbleElements: list.filter(element => element !== key) });
 }
 
 function apiKeyMessage(settings) {
@@ -1085,10 +1145,14 @@ async function retryApiKey() {
 
 function gpuSwitchState(settings) {
   const gpu = settings.gpu || {};
-  const busy = gpu.installing || settings.parakeet?.switching || settings.parakeet?.downloading;
-  const needsCpuModel = settings.parakeetDevice !== "gpu" && !settings.parakeet?.installed;
-  const help = settings.parakeet?.downloading ? "Downloading the Parakeet CPU model…" : busy ? "Preparing the Parakeet model…" : needsCpuModel ? "Download the Parakeet CPU model to switch devices." : "Run the Parakeet model on your CPU or GPU.";
-  return { disabled: Boolean(busy || needsCpuModel || (!gpu.available && settings.parakeetDevice !== "gpu")), help };
+  const firstInstall = settings.parakeetDevice !== "gpu" && gpu.available && !gpu.installed;
+  const busy = gpu.installing || ["installing", "switching"].includes(state.gpuFlow?.stage) || settings.parakeet?.switching;
+  const downloadingCpu = settings.parakeet?.downloading || state.modelDownloadStarting;
+  const help = busy && (gpu.installing || state.gpuFlow?.stage === "installing") ? "Setting up Parakeet for GPU…"
+    : downloadingCpu && !firstInstall ? "Downloading the Parakeet CPU model…"
+    : busy ? "Preparing the Parakeet model…"
+    : "Run the Parakeet model on your CPU or GPU.";
+  return { disabled: Boolean(busy || (downloadingCpu && !firstInstall) || (!gpu.available && settings.parakeetDevice !== "gpu")), help };
 }
 
 function gpuSwitchHtml(settings) {
@@ -1105,117 +1169,108 @@ function paintGpuSwitch() {
   document.querySelectorAll(".gpu-switch-row").forEach(row => {
     const toggle = row.querySelector("[data-gpu-toggle]");
     const control = gpuSwitchState(settings);
-    if (toggle) toggle.disabled = control.disabled;
+    if (toggle) {
+      const active = settings.parakeetDevice === "gpu";
+      toggle.disabled = control.disabled;
+      toggle.setAttribute("aria-checked", String(active));
+      const [cpu, gpu] = row.querySelectorAll(".mode-slider-label");
+      cpu.classList.toggle("active", !active);
+      gpu.classList.toggle("active", active);
+    }
     const help = row.querySelector("#gpu-device-help");
     if (help) help.textContent = control.help;
   });
 }
 
-function gpuDownloadTimeLabel(seconds) {
-  if (!Number.isFinite(seconds) || seconds <= 0) return "Estimating time…";
-  if (seconds < 60) return `About ${Math.max(5, Math.ceil(seconds / 5) * 5)} sec left`;
-  const minutes = Math.ceil(seconds / 60);
-  if (minutes < 60) return `About ${minutes} min left`;
-  return `About ${Math.floor(minutes / 60)} hr${minutes % 60 ? ` ${minutes % 60} min` : ""} left`;
-}
-
-function paintGpuProgress(host, flow, target) {
-  const p = flow.progress || {};
-  const loading = flow.stage === "switching" || p.phase === "complete";
-  const files = loading ? [] : p.activeFiles || [];
-  const downloading = files.some(file => ["downloading", "retrying"].includes(file.phase));
-  const label = flow.stage === "checking" ? "Checking your graphics card…" : loading ? `Loading the speech model on your ${target}…` : downloading ? "Downloading" : files.some(file => file.phase === "extracting") ? "Installing GPU components…" : files.length ? "Checking downloads…" : "Preparing downloads…";
-  let card = host.querySelector("[data-gpu-progress-view]");
-  if (!card) {
-    host.innerHTML = '<div class="onboarding-card gpu-dialog" data-gpu-progress-view role="dialog" aria-modal="true" aria-labelledby="gpu-dialog-title"><h2 id="gpu-dialog-title"></h2><div class="gpu-download-status"><span data-gpu-phase role="status" aria-live="polite"></span><strong data-gpu-time></strong></div><progress class="gpu-progress" max="100" aria-label="Overall setup progress"></progress><p class="sub" data-gpu-total></p><ul class="gpu-active-files" aria-label="Current GPU setup files"></ul></div>';
-    card = host.firstElementChild;
-  }
-  // Keep the dialog and download rows mounted across events from both transfers.
-  const text = (node, value) => { if (node.textContent !== value) node.textContent = value; };
-  text(card.querySelector("h2"), `Preparing ${target} dictation`);
-  text(card.querySelector("[data-gpu-phase]"), label);
-  const time = card.querySelector("[data-gpu-time]");
-  time.hidden = !downloading;
-  text(time, downloading ? gpuDownloadTimeLabel(p.remainingSeconds) : "");
-  const overall = card.querySelector(".gpu-progress");
-  if (!loading && Number.isFinite(p.percent)) overall.value = p.percent;
-  else if (overall.hasAttribute("value")) overall.removeAttribute("value");
-  const total = card.querySelector("[data-gpu-total]");
-  total.hidden = loading || !p.totalMb;
-  text(total, p.totalMb ? `${p.downloadedMb || 0} / ${p.totalMb} MB in total` : "");
-  const list = card.querySelector(".gpu-active-files");
-  list.hidden = !files.length;
-  const rows = new Map([...list.children].map(row => [row.dataset.gpuFile, row]));
-  const phases = { checking: "Checking saved file", downloading: "Downloading", retrying: "Reconnecting download", verifying: "Verifying download", waiting: "Waiting to install", extracting: "Installing", complete: "Download complete" };
-  files.forEach((file, index) => {
-    let row = rows.get(file.name);
-    if (!row) {
-      row = document.createElement("li"); row.dataset.gpuFile = file.name;
-      row.innerHTML = '<div class="gpu-file-heading"><strong></strong><span></span></div><div class="gpu-file-name"></div><div class="gpu-file-progress"><progress max="100"></progress><span></span></div>';
+function paintGpuProgress() {
+  const notice = document.querySelector("#gpu-progress-notice");
+  const gpu = state.desk?.settings?.gpu;
+  const flow = state.gpuFlow;
+  const installing = flow?.stage === "installing" || gpu?.installing;
+  const failed = flow?.stage === "installError";
+  notice.hidden = !installing && !failed;
+  if (notice.hidden) return;
+  const progress = flow?.stage === "installing" ? flow.progress : gpu?.progress;
+  const file = progress?.activeFiles?.[0];
+  let message = "Preparing Parakeet GPU setup";
+  let status = "";
+  if (failed) {
+    message = "Parakeet GPU setup paused";
+    notice.title = flow.error;
+  } else {
+    notice.title = file?.name || "";
+    if (file) {
+      const phase = { checking: "Checking", downloading: "Downloading", retrying: "Downloading", verifying: "Verifying", extracting: "Installing" };
+      message = `${phase[file.phase] || "Preparing"} ${file.label}`;
+      status = file.phase === "retrying" ? "Reconnecting…" : `${modelDownloadPercent({ percent: Math.floor(file.receivedBytes / file.totalBytes * 100) })}%`;
+    } else if (progress?.phase === "complete") {
+      message = "Finishing Parakeet GPU setup";
     }
-    rows.delete(file.name);
-    text(row.querySelector("strong"), file.label);
-    text(row.querySelector(".gpu-file-heading > span"), phases[file.phase] || "Preparing");
-    text(row.querySelector(".gpu-file-name"), file.name);
-    const bar = row.querySelector("progress");
-    bar.value = Math.min(100, Math.max(0, Math.floor((file.receivedBytes || 0) / file.totalBytes * 100)));
-    bar.setAttribute("aria-label", `${file.name} progress`);
-    text(row.querySelector(".gpu-file-progress > span"), `${((file.receivedBytes || 0) / 1048576).toFixed(1)} / ${(file.totalBytes / 1048576).toFixed(1)} MB`);
-    if (list.children[index] !== row) list.insertBefore(row, list.children[index] || null);
-  });
-  for (const row of rows.values()) row.remove();
+  }
+  const messageEl = notice.querySelector(".desk-notice-message");
+  if (messageEl.textContent !== message) messageEl.textContent = message;
+  const statusEl = notice.querySelector(".desk-notice-status");
+  if (statusEl.textContent !== status) statusEl.textContent = status;
+  statusEl.hidden = !status;
+  notice.querySelector("[data-gpu-retry]").hidden = !failed;
+  notice.querySelector("[data-gpu-error-close]").hidden = !failed;
 }
 
 function paintGpuModal() {
-  let host = document.querySelector("#gpu-modal");
-  if (!host) { host = document.createElement("div"); host.id = "gpu-modal"; host.className = "onboarding-backdrop"; document.body.append(host); }
+  const host = document.querySelector("#gpu-modal");
   const flow = state.gpuFlow;
-  host.hidden = !flow;
-  if (!flow) { host.innerHTML = ""; return; }
+  host.hidden = !["confirm", "error"].includes(flow?.stage);
+  if (host.hidden) { host.innerHTML = ""; return; }
   const target = flow.device.toUpperCase();
-  let content = "", actions = "";
-  if (flow.stage === "confirm") {
-    content = `<h2 id="gpu-dialog-title">Switch Parakeet to ${target}?</h2><p class="sub">${flow.device === "gpu" ? "OpenFlow will check your graphics card and find the matching GPU engine and model. You can review the downloads before installing." : "OpenFlow will unload the model from your GPU and load the CPU model. If needed, the CPU model (640 MB) will be downloaded."} Switching takes a moment. Your next local notes and dictations will use ${target}.</p>`;
-    actions = '<button type="button" class="btn-secondary" data-gpu-close>Cancel</button><button type="button" class="btn-primary" data-gpu-confirm>OK</button>';
-  } else if (flow.stage === "plan") {
-    const plan = flow.plan;
-    const groups = [...new Set(plan.files.map(f => f.label))];
-    content = `<h2 id="gpu-dialog-title">Ready for GPU dictation</h2><p class="sub"><strong>${esc(plan.device.name)}</strong> · ${Math.round(plan.device.memoryMb / 1024)} GB graphics memory<br>Your graphics driver is compatible.</p><ul class="gpu-package-list">${groups.map(label => `<li>${esc(label)} <span>${(plan.files.filter(f => f.label === label).reduce((s, f) => s + f.expectedBytes, 0) / 1048576).toFixed(0)} MB</span></li>`).join("")}</ul><p class="sub">${plan.installed ? "The matching components are already installed. The model will now be moved to your GPU." : `Up to ${(plan.totalBytes / 1073741824).toFixed(1)} GB to download. Completed downloads are reused. Everything stays on this PC; no Python or CUDA toolkit setup is needed.`}</p><p class="sub">Includes NVIDIA runtime libraries under their bundled licenses. Your audio stays on this PC.</p>`;
-    actions = `<button type="button" class="btn-secondary" data-gpu-close>Cancel</button><button type="button" class="btn-primary" data-gpu-install>${plan.installed ? "Switch to GPU" : "Install"}</button>`;
-  } else if (flow.stage === "error") {
-    content = `<h2 id="gpu-dialog-title">Could not switch to ${target}</h2><p class="sub" role="alert">${esc(flow.error)}</p><p class="sub">The previous device remains selected. You can try again.</p>`;
-    actions = '<button type="button" class="btn-secondary" data-gpu-close>Close</button><button type="button" class="btn-primary" data-gpu-retry>Try again</button>';
-  } else {
-    paintGpuProgress(host, flow, target);
-    return;
-  }
-  host.innerHTML = `<div class="onboarding-card gpu-dialog" role="dialog" aria-modal="true" aria-labelledby="gpu-dialog-title">${content}<div class="onboarding-actions">${actions}</div></div>`;
+  const install = flow.install;
+  const failed = flow.stage === "error";
+  const title = failed ? `Could not switch to ${target}` : install ? "Install Parakeet for GPU?" : `Switch Parakeet to ${target}?`;
+  const description = failed ? flow.error : install
+    ? `Download Parakeet and its GPU dependencies. About ${state.desk.settings.gpu.estimatedMinutes} min at 75 Mbps.`
+    : flow.device === "cpu" && state.desk.settings.parakeet.speeds?.cpu?.state === "unavailable"
+      ? "OpenFlow will download the CPU model for local dictation."
+      : `Your next local dictations and voice notes will use ${target}.`;
+  const action = failed ? "Try again" : install ? "Install" : "OK";
+  host.innerHTML = `<div class="onboarding-card gpu-dialog" role="dialog" aria-modal="true" aria-labelledby="gpu-dialog-title"><div><h2 id="gpu-dialog-title">${title}</h2><p class="sub"${failed ? ' role="alert"' : ""}>${esc(description)}</p></div><div class="onboarding-actions"><button type="button" class="btn-secondary" data-gpu-close>${failed ? "Close" : "Cancel"}</button><button type="button" class="btn-primary" data-gpu-confirm>${action}</button></div></div>`;
+  host.querySelector("[data-gpu-confirm]").focus();
 }
 
-async function prepareGpuSwitch() {
-  const flow = state.gpuFlow;
-  if (!flow) return;
-  if (flow.device === "cpu") return performGpuSwitch();
-  flow.stage = "checking"; paintGpuModal();
-  try {
-    flow.plan = await window.openflow.dispatch("parakeet.gpu.plan");
-    if (flow.plan.installed) return performGpuSwitch();
-    flow.stage = "plan";
-  }
-  catch (error) { flow.stage = "error"; flow.error = error.message; }
+function openGpuModal(trigger) {
+  const settings = state.desk.settings;
+  const device = settings.parakeetDevice === "gpu" ? "cpu" : "gpu";
+  state.gpuFlow = { stage: "confirm", device, install: device === "gpu" && !settings.gpu.installed, trigger };
   paintGpuModal();
+  paintSpeechNotice(settings.parakeet);
 }
+
+function closeGpuModal() {
+  const { trigger } = state.gpuFlow;
+  state.gpuFlow = null;
+  paintGpuModal();
+  paintSpeechNotice(state.desk.settings.parakeet);
+  if (trigger?.isConnected && !trigger.closest("[hidden]")) trigger.focus();
+}
+
 async function performGpuSwitch() {
   const flow = state.gpuFlow;
-  if (!flow) return;
-  flow.stage = flow.plan && !flow.plan.installed ? "installing" : "switching";
-  flow.progress = null; paintGpuModal();
+  flow.stage = flow.install ? "installing" : "switching";
+  flow.progress = null;
+  paintGpuModal();
+  paintSpeechNotice(state.desk.settings.parakeet);
+  paintGpuSwitch();
   try {
-    await window.openflow.dispatch("parakeet.device.switch", { device: flow.device, confirmed: true, install: true });
+    const { settings } = await window.openflow.dispatch("parakeet.device.switch", { device: flow.device, confirmed: true, install: flow.install });
+    if (flow.install) state.gpuSetupCompleted = true;
     state.gpuFlow = null;
-  } catch (error) { flow.stage = "error"; flow.error = error.message; }
-  await load(); paintGpuModal();
-  if (!state.gpuFlow) document.querySelector("[data-gpu-toggle]")?.focus();
+    Object.assign(state.desk.settings, { gpu: settings.gpu, parakeetDevice: settings.parakeetDevice });
+    paintModelProgress(settings.parakeet);
+  } catch (error) {
+    flow.stage = flow.install ? "installError" : "error";
+    flow.error = error.message;
+    paintGpuModal();
+    paintSpeechNotice(state.desk.settings.parakeet);
+    paintGpuSwitch();
+  }
 }
 
 function improvementSwitches(settings) {
@@ -1581,28 +1636,26 @@ function paintConfirmModal() {
 
 document.addEventListener("DOMContentLoaded", () => {
   window.openflow?.on?.("gpu-progress", value => {
-    if (state.desk?.settings) { state.desk.settings.gpu = value.gpu; state.desk.settings.parakeet = value.parakeet; }
-    paintSpeechNotice(value.parakeet);
-    paintGpuSwitch();
-    if (state.gpuFlow) { state.gpuFlow.progress = value.gpu.progress; paintGpuModal(); }
+    if (!state.desk) return;
+    state.desk.settings.gpu = value.gpu;
+    if (value.parakeetDevice) state.desk.settings.parakeetDevice = value.parakeetDevice;
+    if (state.gpuFlow?.stage === "installing") state.gpuFlow.progress = value.gpu.progress;
+    paintModelProgress(value.parakeet);
   });
   document.addEventListener("click", async event => {
-    if (event.target.closest("[data-gpu-toggle]")) {
-      if (event.target.closest("button").disabled || state.gpuFlow) return;
-      state.gpuFlow = { device: state.desk.settings.parakeetDevice === "gpu" ? "cpu" : "gpu", stage: "confirm" };
-      paintGpuModal(); document.querySelector("[data-gpu-confirm]")?.focus();
-    } else if (event.target.closest("[data-gpu-close]")) {
-      state.gpuFlow = null; paintGpuModal(); document.querySelector("[data-gpu-toggle]")?.focus();
-    } else if (event.target.closest("[data-gpu-confirm], [data-gpu-retry]")) {
-      await prepareGpuSwitch();
-    } else if (event.target.closest("[data-gpu-install]")) {
+    const trigger = event.target.closest("[data-gpu-toggle], [data-gpu-download], [data-gpu-retry]");
+    if (trigger && !trigger.disabled && (!state.gpuFlow || state.gpuFlow.stage === "installError")) {
+      openGpuModal(trigger);
+    } else if (event.target.closest("[data-gpu-close], [data-gpu-error-close]")) {
+      closeGpuModal();
+    } else if (event.target.closest("[data-gpu-confirm]")) {
       await performGpuSwitch();
     }
   });
   document.addEventListener("keydown", event => {
-    if (!state.gpuFlow) return;
     const host = document.querySelector("#gpu-modal");
-    if (event.key === "Escape" && ["confirm", "plan", "error"].includes(state.gpuFlow.stage)) { state.gpuFlow = null; paintGpuModal(); document.querySelector("[data-gpu-toggle]")?.focus(); event.preventDefault(); }
+    if (host.hidden) return;
+    if (event.key === "Escape") { closeGpuModal(); event.preventDefault(); }
     if (event.key === "Tab") {
       const controls = [...host.querySelectorAll("button:not(:disabled)")];
       if (!controls.length) { event.preventDefault(); return; }
@@ -1630,108 +1683,70 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   });
   const viewEl = document.querySelector("#view");
-  if (viewEl) {
-    viewEl.addEventListener("dragstart", (event) => {
-      const shelfItem = event.target.closest("[data-shelf-elem]");
-      if (shelfItem) {
-        draggedShelfId = shelfItem.dataset.shelfElem;
-        shelfItem.classList.add("dragging");
-        if (event.dataTransfer) {
-          event.dataTransfer.effectAllowed = "copy";
-          event.dataTransfer.setData("text/plain", draggedShelfId);
-        }
-        return;
-      }
-      const item = event.target.closest(".bubble-preview-item");
-      if (!item) return;
-      draggedElemId = item.dataset.elemId;
-      item.classList.add("dragging");
-      if (event.dataTransfer) {
-        event.dataTransfer.effectAllowed = "move";
-        event.dataTransfer.setData("text/plain", draggedElemId);
-      }
-    });
+  viewEl.addEventListener("dragstart", event => {
+    const shelfItem = event.target.closest("[data-shelf-elem]");
+    const item = event.target.closest("[data-voice-note-drag], [data-elem-id]");
+    if (!shelfItem && !item) return;
+    draggedShelfId = shelfItem?.dataset.shelfElem || null;
+    draggedElemId = item ? item.dataset.elemId || "vnote" : null;
+    (shelfItem || item.closest(".bubble-preview-item")).classList.add("dragging");
+    if (event.dataTransfer) {
+      event.dataTransfer.effectAllowed = "move";
+      event.dataTransfer.setData("text/plain", draggedShelfId || draggedElemId);
+    }
+  });
 
-    viewEl.addEventListener("dragover", (event) => {
-      if (draggedShelfId) {
-        const pill = event.target.closest("#bubble-preview-pill");
-        viewEl.querySelectorAll(".bubble-preview-pill.drop-active").forEach((el) => {
-          if (el !== pill) el.classList.remove("drop-active");
-        });
-        if (pill) {
-          event.preventDefault();
-          if (event.dataTransfer) event.dataTransfer.dropEffect = "copy";
-          pill.classList.add("drop-active");
-        }
-        return;
-      }
-      const item = event.target.closest(".bubble-preview-item");
-      if (item && draggedElemId) {
-        event.preventDefault();
-        if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
-        if (item.dataset.elemId !== draggedElemId) {
-          viewEl.querySelectorAll(".bubble-preview-item.drop-target").forEach((el) => {
-            if (el !== item) el.classList.remove("drop-target");
-          });
-          item.classList.add("drop-target");
-        }
-      }
-    });
-
-    viewEl.addEventListener("dragleave", (event) => {
-      const item = event.target.closest(".bubble-preview-item");
-      if (item) item.classList.remove("drop-target");
-    });
-
-    viewEl.addEventListener("dragend", () => {
-      draggedElemId = null;
-      draggedShelfId = null;
-      viewEl.querySelectorAll(".bubble-preview-item, [data-shelf-elem]").forEach((el) => el.classList.remove("dragging", "drop-target"));
-      viewEl.querySelectorAll(".bubble-preview-pill.drop-active").forEach((el) => el.classList.remove("drop-active"));
-    });
-
-    viewEl.addEventListener("drop", (event) => {
-      if (draggedShelfId) {
-        const shelfId = draggedShelfId;
-        draggedShelfId = null;
-        const pill = event.target.closest("#bubble-preview-pill");
-        if (pill) {
-          event.preventDefault();
-          if (shelfId === "vnote") {
-            // Wherever it lands on the bubble, the voice note button snaps back onto the mic.
-            state.draftVoiceNote = true;
-          } else {
-            const list = [...(state.draftBubbleElements || DEFAULT_BUBBLE_ELEMENTS)];
-            if (!list.includes(shelfId)) {
-              const target = event.target.closest(".bubble-preview-item");
-              const toIdx = target ? list.indexOf(target.dataset.elemId) : -1;
-              if (toIdx === -1) list.push(shelfId);
-              else list.splice(toIdx, 0, shelfId);
-              state.draftBubbleElements = list;
-            }
-          }
-          render();
-        }
-        return;
-      }
-      const item = event.target.closest(".bubble-preview-item");
-      if (item && draggedElemId && item.dataset.elemId !== draggedElemId) {
-        event.preventDefault();
-        const targetId = item.dataset.elemId;
-        const list = [...(state.draftBubbleElements || DEFAULT_BUBBLE_ELEMENTS)];
-        const fromIdx = list.indexOf(draggedElemId);
-        const toIdx = list.indexOf(targetId);
-        if (fromIdx !== -1 && toIdx !== -1) {
-          list.splice(fromIdx, 1);
-          list.splice(toIdx, 0, draggedElemId);
-          state.draftBubbleElements = list;
-          render();
-        }
-      }
-      draggedElemId = null;
-      viewEl.querySelectorAll(".bubble-preview-item").forEach((el) => el.classList.remove("dragging", "drop-target"));
-    });
+  function clearBubbleDropTargets() {
+    viewEl.querySelectorAll(".drop-active, .drop-target").forEach(element => element.classList.remove("drop-active", "drop-target"));
   }
+  function endBubbleDrag() {
+    draggedShelfId = null;
+    draggedElemId = null;
+    clearBubbleDropTargets();
+    viewEl.querySelectorAll(".bubble-preview-item.dragging").forEach(element => element.classList.remove("dragging"));
+  }
+
+  viewEl.addEventListener("dragover", event => {
+    if (!draggedShelfId && !draggedElemId) return;
+    clearBubbleDropTargets();
+    const card = event.target.closest(".manage-elements-card");
+    if (!card) return;
+    const pill = event.target.closest("#bubble-preview-pill");
+    const target = event.target.closest("[data-elem-id]");
+    if (pill && (draggedShelfId || draggedElemId !== "vnote")) {
+      event.preventDefault();
+      (target || pill).classList.add(target ? "drop-target" : "drop-active");
+    } else if (!pill && draggedElemId && (draggedElemId === "vnote" || currentBubbleElements().length > 1)) {
+      event.preventDefault();
+      (card.querySelector(".removed-elements-shelf") || card).classList.add("drop-active");
+    }
+  });
+
+  viewEl.addEventListener("dragleave", event => {
+    if (!event.target.closest(".manage-elements-card")?.contains(event.relatedTarget)) clearBubbleDropTargets();
+  });
+  viewEl.addEventListener("dragend", endBubbleDrag);
+  viewEl.addEventListener("drop", event => {
+    if ((!draggedShelfId && !draggedElemId) || !event.target.closest(".manage-elements-card")) return;
+    event.preventDefault();
+    const pill = event.target.closest("#bubble-preview-pill");
+    const target = event.target.closest("[data-elem-id]")?.dataset.elemId;
+    const added = draggedShelfId, dragged = draggedElemId;
+    endBubbleDrag();
+    if (!pill) {
+      if (dragged) removeBubbleElement(dragged);
+    } else if (added) {
+      addBubbleElement(added, target);
+    } else if (dragged !== "vnote" && dragged !== target) {
+      const list = currentBubbleElements();
+      const from = list.indexOf(dragged);
+      const to = target ? list.indexOf(target) : list.length - 1;
+      if (from === -1 || to === -1 || from === to) return;
+      list.splice(from, 1);
+      list.splice(to, 0, dragged);
+      saveBubbleSettings({ bubbleElements: list });
+    }
+  });
 
   document.querySelector(".view-head").addEventListener("click", (event) => {
     const option = event.target.closest("[data-usage-kind]");
@@ -1789,6 +1804,7 @@ document.addEventListener("DOMContentLoaded", () => {
     const name = button.dataset.dismissSetup;
     dismissedSetupNotices.add(name);
     setSetupNoticeVisible(button.closest(".setup-notice"), name, false);
+    paintSpeechNotice(state.desk.settings.parakeet);
     window.openflow.dispatch("desk.dismissSetupNotice", name).catch(() => {});
   });
   document.addEventListener("visibilitychange", () => {
@@ -1986,71 +2002,27 @@ document.addEventListener("DOMContentLoaded", () => {
     const bubbleSelect = event.target.closest("[data-bubble-select]");
     if (bubbleSelect && window.openflow) {
       const nextStyle = bubbleSelect.dataset.bubbleSelect;
-      state.draftFloatingBubble = nextStyle;
-      await window.openflow.dispatch("settings.save", { floatingBubble: nextStyle });
-      render();
-      return;
-    }
-
-    if (event.target.closest("[data-vnote-remove]")) {
-      state.draftVoiceNote = false;
-      render();
-      return;
-    }
-
-    if (event.target.closest("[data-vnote-add]")) {
-      state.draftVoiceNote = true;
-      render();
-      return;
-    }
-
-    const elemRemove = event.target.closest("[data-elem-remove]");
-    if (elemRemove) {
-      const key = elemRemove.dataset.elemRemove;
-      const list = state.draftBubbleElements || DEFAULT_BUBBLE_ELEMENTS;
-      if (list.length > 1) {
-        state.draftBubbleElements = list.filter((k) => k !== key);
-        render();
+      saveBubbleSettings({ floatingBubble: nextStyle });
+      for (const button of document.querySelectorAll("[data-bubble-select]")) {
+        button.setAttribute("aria-checked", String(button === bubbleSelect));
       }
       return;
     }
 
-    const elemAdd = event.target.closest("[data-elem-add]");
-    if (elemAdd) {
-      const key = elemAdd.dataset.elemAdd;
-      const list = state.draftBubbleElements || DEFAULT_BUBBLE_ELEMENTS;
-      if (!list.includes(key)) {
-        state.draftBubbleElements = [...list, key];
-        render();
-      }
+    const removeElement = event.target.closest("[data-elem-remove], [data-vnote-remove]");
+    if (removeElement) {
+      const key = removeElement.dataset.elemRemove || "vnote";
+      removeBubbleElement(key);
+      document.querySelector('[data-elem-add="' + CSS.escape(key) + '"]')?.focus();
       return;
     }
 
-    const bubbleReset = event.target.closest("#bubble-reset");
-    if (bubbleReset) {
-      state.draftBubbleElements = DEFAULT_BUBBLE_ELEMENTS;
-      state.draftFloatingBubble = "active";
-      state.draftVoiceNote = true;
-      render();
-      return;
-    }
-
-    const bubbleSave = event.target.closest("#bubble-save");
-    if (bubbleSave && window.openflow) {
-      bubbleSave.disabled = true;
-      bubbleSave.textContent = "Saving...";
-      await window.openflow.dispatch("settings.save", {
-        bubbleElements: state.draftBubbleElements || DEFAULT_BUBBLE_ELEMENTS,
-        floatingBubble: state.draftFloatingBubble || "active",
-        voiceNoteButton: state.draftVoiceNote !== false,
-      });
-      bubbleSave.textContent = "Saved";
-      bubbleSave.classList.add("saved");
-      await new Promise((r) => setTimeout(r, 600));
-      state.draftBubbleElements = null;
-      state.draftFloatingBubble = null;
-      state.draftVoiceNote = null;
-      await load();
+    const addElement = event.target.closest("[data-elem-add]");
+    if (addElement) {
+      const key = addElement.dataset.elemAdd;
+      addBubbleElement(key);
+      const selector = key === "vnote" ? "[data-vnote-remove]" : '[data-elem-remove="' + CSS.escape(key) + '"]';
+      document.querySelector(selector)?.focus();
       return;
     }
 

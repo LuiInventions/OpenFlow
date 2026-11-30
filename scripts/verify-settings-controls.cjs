@@ -81,6 +81,53 @@ app.whenReady().then(async()=>{
     assert.deepEqual(behavior.updates,[{noteImproveModel:"gpt-6-sol"},{noteImproveModel:"gpt-6-luna"},{inputDeviceId:"builtin",inputDeviceLabel:"Built-in microphone"}]);
     assert.deepEqual(behavior.deviceOptions,["System default","Built-in microphone","USB microphone"]);
     assert.match(behavior.unavailable,/unavailable/);assert.equal(behavior.outsideClosed,true);assert.equal(behavior.selected,"builtin");
+    const bubble = await win.webContents.executeJavaScript(`(async () => {
+      const order = () => [...document.querySelectorAll('#bubble-preview-pill [data-elem-id]')].map(item => item.dataset.elemId);
+      const click = selector => document.querySelector(selector).click();
+      const drag = (from, to) => {
+        const dataTransfer = new DataTransfer();
+        document.querySelector(from).dispatchEvent(new DragEvent('dragstart', {bubbles:true, dataTransfer}));
+        document.querySelector(to).dispatchEvent(new DragEvent('dragover', {bubbles:true, cancelable:true, dataTransfer}));
+        document.querySelector(to).dispatchEvent(new DragEvent('drop', {bubbles:true, cancelable:true, dataTransfer}));
+      };
+      document.querySelector('.manage-elements-card').scrollIntoView();
+      const buttonsRemoved = !document.querySelector('#bubble-reset,#bubble-save,.bubble-manage-actions');
+      const centered = [...document.querySelectorAll('.elem-badge')].every(badge => {
+        const rect = badge.getBoundingClientRect(), icon = badge.querySelector('svg').getBoundingClientRect();
+        return Math.abs(rect.left + rect.width / 2 - icon.left - icon.width / 2) < .5
+          && Math.abs(rect.top + rect.height / 2 - icon.top - icon.height / 2) < .5;
+      });
+      const iconOnly = [...document.querySelectorAll('[data-shelf-elem]')].every(item => item.querySelector('svg') && !item.textContent.trim());
+      click('[data-elem-remove=note]');
+      const removed = order();
+      drag('[data-shelf-elem=note]', '[data-elem-id=shot]');
+      const added = order();
+      drag('[data-elem-id=shot]', '[data-elem-id=tune]');
+      const reordered = order();
+      drag('[data-elem-id=tune]', '.removed-elements-shelf');
+      const draggedOut = order();
+      click('[data-elem-add=voice]');
+      drag('[data-voice-note-drag]', '.removed-elements-shelf');
+      const voiceRemoved = Boolean(document.querySelector('[data-elem-add=vnote] .elem-plus-btn, [data-elem-add=vnote].elem-plus-btn'));
+      click('[data-elem-add=vnote]');
+      await bubbleSaveQueue;
+      await load();
+      return { buttonsRemoved, centered, iconOnly, removed, added, reordered, draggedOut, voiceRemoved, saved:order(),
+        voiceNote:__desk.settings.voiceNoteButton, updates:__updates.slice(3) };
+    })()`);
+    assert.equal(bubble.buttonsRemoved, true);
+    assert.equal(bubble.centered, true);
+    assert.equal(bubble.iconOnly, true);
+    assert.deepEqual(bubble.removed, ["tune","shot"]);
+    assert.deepEqual(bubble.added, ["tune","note","shot"]);
+    assert.deepEqual(bubble.reordered, ["shot","tune","note"]);
+    assert.deepEqual(bubble.draggedOut, ["shot","note"]);
+    assert.equal(bubble.voiceRemoved, true);
+    assert.deepEqual(bubble.saved, ["shot","note","voice"]);
+    assert.equal(bubble.voiceNote, true);
+    assert.equal(bubble.updates.length, 7);
+    await win.webContents.executeJavaScript("document.querySelector('.manage-elements-card').scrollIntoView();new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))");
+    fs.writeFileSync(path.join(cache,"manage-elements-light.png"),(await win.webContents.capturePage()).toPNG());
     win.setContentSize(820,540);
     await win.webContents.executeJavaScript(`document.documentElement.dataset.theme='dark';document.querySelector('#input-device').scrollIntoView({block:'center'});new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))`);
     await win.webContents.executeJavaScript(`document.querySelector('#input-device').click();new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))`);

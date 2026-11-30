@@ -64,6 +64,7 @@ let pendingRefresh = null;
 const deskSession = { firstLaunch: false, shownAt: 0 };
 let speechChain = Promise.resolve();
 let deviceOperation = false;
+let gpuSetupActive = false;
 let speedBenchmark = null;
 const speechSessions = new Map();
 const pendingCaptures = new Set();
@@ -73,6 +74,10 @@ const root = path.join(__dirname, "..");
 function speechModelStatus(userData = app.getPath("userData")) {
   const status = parakeet.getStatus(userData);
   return speedBenchmark ? { ...status, speeds: speedBenchmark.status() } : status;
+}
+function gpuSetupStatus(userData) {
+  const status = gpu.status(userData);
+  return { ...status, installing: gpuSetupActive || status.installing };
 }
 function speechInUse() {
   return dictating || pendingCaptures.size > 0 || speechSessions.size > 0;
@@ -109,7 +114,7 @@ function resetCapture() {
 function setupSpeedChecks() {
   if (process.env.OPENFLOW_SMOKE === "1") return;
   const userData = app.getPath("userData");
-  const busy = () => quitting || speechInUse() || deviceOperation || parakeet.getStatus(userData).downloading || parakeet.getStatus(userData).switching || parakeet.getStatus(userData).state === "loading" || gpu.status(userData).installing;
+  const busy = () => quitting || speechInUse() || deviceOperation || parakeet.getStatus(userData).downloading || parakeet.getStatus(userData).switching || parakeet.getStatus(userData).state === "loading";
   let installation;
   if (app.isPackaged) {
     try {
@@ -718,7 +723,7 @@ function beginModelDownload() {
     lastPhase = progress.phase;
     if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("model-install-progress", speechModelStatus(userData));
   };
-  if (!parakeet.getStatus(userData).downloading) {
+  if (!deviceOperation && !parakeet.getStatus(userData).downloading) {
     parakeet.ensureModelFiles(userData, deliver, { fetchImpl: apiFetch }).then(() => {
       // A finished download selects the offline model.
       if (store) store.updateSettings({ sttEngine: "parakeet" });
@@ -969,7 +974,7 @@ function publicSettings() {
     textModelReady: ensureTextCompletion().usable(),
     textImprovementModels: TEXT_MODELS,
     parakeet: speechModelStatus(),
-    gpu: gpu.status(app.getPath("userData")),
+    gpu: gpuSetupStatus(app.getPath("userData")),
   };
 }
 
@@ -1555,14 +1560,22 @@ const actions = {
   },
   "parakeet.device.switch": async payload => {
     if (payload?.confirmed !== true || !["cpu", "gpu"].includes(payload.device)) throw new Error("Please confirm the device switch first.");
-    if (deviceOperation || speechInUse() || parakeet.getStatus(app.getPath("userData")).downloading) throw new Error("Please finish dictating or downloading the model before switching devices.");
-    deviceOperation = true;
     const userData = app.getPath("userData");
-    const deliver = () => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("gpu-progress", { gpu: gpu.status(userData), parakeet: speechModelStatus(userData) }); };
+    const installing = payload.device === "gpu" && payload.install === true && !gpu.status(userData).installed;
+    if (deviceOperation || gpuSetupActive || (!installing && (speechInUse() || parakeet.getStatus(userData).downloading))) {
+      throw new Error("Please finish dictating or downloading the model before switching devices.");
+    }
+    gpuSetupActive = installing;
+    deviceOperation = !installing;
+    const deliver = () => {
+      if (!mainWindow || mainWindow.isDestroyed()) return;
+      mainWindow.webContents.send("gpu-progress", {
+        gpu: gpuSetupStatus(userData),
+        parakeet: speechModelStatus(userData),
+        parakeetDevice: store.getSettings().parakeetDevice,
+      });
+    };
     try {
-      // Downloads and CUDA initialization get the device while the active
-      // benchmark keeps its completed samples and place in the queue.
-      await parakeet.pauseBenchmark();
       if (payload.device === "gpu") {
         await gpu.detect(true);
         if (!gpu.status(userData).available) throw new Error(gpu.status(userData).reason);
@@ -1570,15 +1583,27 @@ const actions = {
           if (payload.install !== true) throw new Error("Review the downloads and choose Install first.");
           await gpu.install(userData, deliver, { fetchImpl: apiFetch });
         }
-      } else if (!parakeet.isModelInstalled(userData)) {
+        if (installing) {
+          deliver();
+          // Only device activation needs the speech engine. Keep CPU downloads
+          // and measurements running throughout the GPU package transfer.
+          while (!quitting && (speechInUse() || parakeet.getStatus(userData).downloading)) {
+            await new Promise(resolve => setTimeout(resolve, 200));
+          }
+          if (quitting) return;
+          deviceOperation = true;
+        }
+      }
+      await parakeet.pauseBenchmark();
+      if (payload.device === "cpu" && !parakeet.isModelInstalled(userData)) {
         await parakeet.ensureModelFiles(userData, deliver, { fetchImpl: apiFetch });
       }
       deliver();
       await parakeet.switchDevice(payload.device, userData);
       store.updateSettings({ parakeetDevice: payload.device });
       if (store.getSettings().sttEngine === "openai") await parakeet.stopBackground();
-      return { settings: publicSettings() };
-    } finally { deviceOperation = false; deliver(); resumeSpeedCheck(); }
+    } finally { deviceOperation = false; gpuSetupActive = false; deliver(); resumeSpeedCheck(); }
+    return { settings: publicSettings() };
   },
   "parakeet.gpu.cancel": () => { gpu.cancel(); return { ok: true }; },
   "settings.verifyKey": async () => {
@@ -1679,7 +1704,8 @@ const actions = {
     if (!cleanupActive(store.getSettings()) || previousCleanupMode !== store.getSettings().dictationCleanupMode || !ensureApiKeyStatus().ready()) {
       if (dictationCleanup) dictationCleanup.cancel();
     }
-    refreshDesk();
+    const changed = Object.keys(patch);
+    if (!changed.length || changed.some(key => !["bubbleElements", "voiceNoteButton", "floatingBubble"].includes(key))) refreshDesk();
     if (patch.dictationShortcut || patch.customShortcut) syncChordShortcut(chordSpec(store.getSettings()));
     if (patch.sttEngine) syncSttEngine();
     applyFloatingBubbleState();
@@ -1828,7 +1854,7 @@ const actions = {
     improveUsage: flow.noteAndDictationUsageReport(store.listAllPadVersions(), [...store.listDictationUsage(), ...legacyDictationUsage(store.listHistory())]),
   }),
   "desk.dismissSetupNotice": name => {
-    if (name !== "parakeet" && name !== "apiKey") return false;
+    if (!["parakeet", "apiKey", "parakeetGpu"].includes(name)) return false;
     const dismissed = store.getSettings().setupNoticesDismissed;
     store.updateSettings({ setupNoticesDismissed: { ...dismissed, [name]: true } });
     return true;

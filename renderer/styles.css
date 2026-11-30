@@ -115,18 +115,19 @@ button { cursor: pointer; background: transparent; border: 0; }
   .setup-notice:not([hidden]) { animation: none; }
 }
 
-#benchmark-notice-message {
+.desk-notice-message {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   font-weight: 600;
 }
 
-#benchmark-notice-time {
+.desk-notice-status {
   padding-left: 10px;
   border-left: 1px solid var(--line);
   color: var(--muted);
   font-variant-numeric: tabular-nums;
+  flex: 0 0 auto;
 }
 
 .desk-notice-icon {
@@ -1824,7 +1825,7 @@ button.saved {
 }
 
 /* Minus badge on top right of each item */
-.elem-minus-btn {
+.elem-badge {
   position: absolute;
   top: -5px;
   right: -5px;
@@ -1834,9 +1835,6 @@ button.saved {
   background: #ef4444;
   color: #ffffff;
   border: 1.5px solid #000000;
-  font-size: 13px;
-  font-weight: 700;
-  line-height: 1;
   display: grid;
   place-items: center;
   cursor: pointer;
@@ -1845,13 +1843,13 @@ button.saved {
   transition: transform .12s ease, background-color .12s ease;
 }
 
-.elem-minus-btn:hover {
+.elem-badge:hover {
   background: #dc2626;
   transform: scale(1.15);
 }
 
 /* Minus badge of the voice note button sits on its top-left, away from the combo's own badge */
-.elem-minus-btn.elem-minus-vnote {
+.elem-badge.elem-minus-vnote {
   top: -9px;
   left: -9px;
   right: auto;
@@ -1863,14 +1861,9 @@ button.saved {
   outline-offset: 4px;
 }
 
-.removed-elem-btn.dragging {
-  opacity: 0.45;
-}
-
-.elem-minus-btn:disabled {
-  opacity: 0.3;
-  cursor: not-allowed;
-  display: none;
+.removed-elements-shelf.drop-active, .manage-elements-card.drop-active {
+  outline: 2px dashed var(--muted);
+  outline-offset: -2px;
 }
 
 /* Shelf of removed elements */
@@ -1881,13 +1874,7 @@ button.saved {
   border: 1px solid var(--line);
   display: flex;
   flex-direction: column;
-  gap: 8px;
-}
-
-.shelf-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
+  gap: 12px;
 }
 
 .shelf-label {
@@ -1899,45 +1886,24 @@ button.saved {
 .removed-elements-list {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
-}
-
-.removed-elem-btn {
-  display: inline-flex;
   align-items: center;
-  gap: 7px;
-  padding: 6px 10px;
-  border-radius: 999px;
-  background: #ffffff;
-  border: 1px solid #ffffff;
-  color: #000000;
-  font-size: 12px;
-  font-weight: 500;
-  cursor: pointer;
-  transition: border-color .14s ease, background-color .14s ease, transform .12s ease;
-}
-
-.removed-elem-btn:hover {
-  border-color: #ffffff;
-  background: #ffffff;
-  transform: translateY(-0.5px);
-}
-
-/* Actions at the bottom of the tab */
-.bubble-manage-actions {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
   gap: 12px;
-  padding-top: 4px;
 }
 
-.bubble-manage-actions .btn-primary.saved {
-  background: #16a34a !important;
-  color: #ffffff !important;
-  border-color: #16a34a !important;
-  outline: none !important;
+.removed-elements-list .bubble-preview-item {
+  background: #000000;
+  color: #ffffff;
 }
+
+.removed-elements-list .bubble-preview-item > .elem-vnote {
+  position: static;
+}
+
+.elem-plus-btn {
+  background: #15803d;
+}
+
+.elem-plus-btn:hover { background: #166534; }
 
 @media (prefers-reduced-motion: reduce) {
   * { scroll-behavior: auto; transition: none !important; }
@@ -2569,11 +2535,7 @@ button.saved {
 .gpu-model-info:hover .gpu-model-tooltip,
 .gpu-model-info:focus-within .gpu-model-tooltip { visibility: visible; opacity: 1; }
 .gpu-switch-row .mode-slider-wrap { grid-column: 2; grid-row: 1 / span 2; align-self: center; }
-.gpu-dialog { max-width: 520px; max-height: calc(100vh - 48px); overflow-y: auto; scrollbar-width: none; overscroll-behavior: contain; }
-.gpu-dialog::-webkit-scrollbar { display: none; width: 0; height: 0; }
-.gpu-dialog [hidden] { display: none; }
-.gpu-download-status { display: flex; align-items: baseline; flex-wrap: wrap; justify-content: space-between; gap: 8px 18px; font-size: 13px; color: var(--muted); min-height: 18px; }
-.gpu-download-status strong { color: var(--fg); font-weight: 600; font-size: 13px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.gpu-dialog { max-width: 410px; }
 body:has(#gpu-modal:not([hidden])) { overflow: hidden; }
 body:has(#gpu-modal:not([hidden])) main { overflow-y: hidden; }
 .processing-speeds { display: flex; flex-wrap: nowrap; align-items: center; gap: 8px; margin-top: 5px; font-size: 11px; line-height: 1.4; }
@@ -2596,19 +2558,3 @@ body:has(#gpu-modal:not([hidden])) main { overflow-y: hidden; }
 
 @keyframes speed-spin { to { transform: rotate(1turn); } }
 @media (prefers-reduced-motion: reduce) { .speed-spinner { animation: none; } }
-.gpu-package-list { margin: 0; padding: 0; list-style: none; font-size: 13px; }
-.gpu-package-list li { display: flex; justify-content: space-between; gap: 18px; padding: 9px 0; border-bottom: 1px solid rgba(128,128,128,.18); }
-.gpu-package-list span { white-space: nowrap; opacity: .65; }
-.gpu-progress { width: 100%; height: 7px; accent-color: #6c9aff; }
-.gpu-active-files { margin: 0; padding: 0; list-style: none; display: grid; gap: 10px; }
-.gpu-active-files li { padding: 12px; border: 1px solid rgba(128,128,128,.22); border-radius: 10px; background: rgba(128,128,128,.06); min-width: 0; }
-.gpu-file-heading { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; font-size: 12px; }
-.gpu-file-heading strong { font-weight: 600; }
-.gpu-file-heading > span { opacity: .65; font-size: 11px; }
-.gpu-file-name { margin-top: 6px; font-size: 11px; opacity: .7; overflow-wrap: anywhere; }
-.gpu-file-progress { display: flex; align-items: center; gap: 12px; margin-top: 9px; }
-.gpu-file-progress progress { flex: 1; min-width: 30px; height: 4px; accent-color: #6c9aff; }
-.gpu-file-progress progress { appearance: none; border: 0; border-radius: 999px; overflow: hidden; }
-.gpu-file-progress progress::-webkit-progress-bar { background: rgba(128,128,128,.25); border-radius: 999px; }
-.gpu-file-progress progress::-webkit-progress-value { background: #6c9aff; border-radius: 999px; }
-.gpu-file-progress span { font-size: 10px; white-space: nowrap; opacity: .65; }
