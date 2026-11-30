@@ -1,10 +1,11 @@
 # Local Parakeet GPU processing
 
-Settings → Notes & Dictation → Parakeet processing selects CPU or GPU. Every
-manual switch requires OK. On first GPU activation, OK performs hardware detection;
-the next dialog lists the engine, NVIDIA libraries, FP32 model and download size.
-Install downloads and verifies them, loads the model, and saves GPU only after a
-successful inference warm-up. Interrupted setup retains completed and partial downloads.
+Settings → Parakeet Models selects CPU or GPU. If OpenFlow detects a compatible
+GPU, the switch can start setup during or after the CPU model download. The first
+GPU setup opens a confirmation with the total size of the model and dependencies.
+Install starts the downloads in the top-right progress bubble. OpenFlow saves the
+GPU selection after loading the model. Interrupted setup retains completed and
+partial downloads.
 
 NVIDIA Windows x64 GPUs with at least 4 GB VRAM are supported. Unrecognized
 architectures, missing drivers and insufficient memory leave GPU disabled and
@@ -30,17 +31,12 @@ PyPI; Windows tar extracts the archives directly. cuBLAS, cuFFT, cuRAND, CUDA
 runtime and cuDNN are installed privately under the OpenFlow profile. Archive
 licenses are retained. Setup requires 10 GB free space for downloads and extraction.
 
-Downloads run with at most two transfers concurrently. Extraction is serialized,
-limited to runtime DLLs and licenses, and skips cuDNN 8 training components. Verified
-component receipts let interrupted setup reuse already extracted libraries. Setup
-shows each active file's name, purpose, downloaded size and progress, including
-concurrent transfers, verification and extraction. The download heading stays
-stable across parallel transfers, with a smoothed estimate of remaining download
-time beside it. Transfer samples exclude cached/resumed bytes; estimates update
-at most every five seconds after initial sampling and disappear when stalled or
-installing/loading. Download rows update in place. Progress dialogs end below
-their active file boxes, without a pause action or dictation reminder. Optional runtime files remain
-outside the app/setup.
+GPU components download one at a time. Archive verification completes before
+extraction, which can run while the next download starts. OpenFlow extracts
+runtime DLLs and licenses, skips cuDNN 8 training components, and keeps receipts
+to reuse verified libraries after an interruption. The progress bubble shows
+the active GPU download. It shows installation status after the last download
+while any remaining archives finish.
 
 Settings and Parakeet Info show automatic measurements for this PC. Every new
 app version starts checking installed CPU/GPU models immediately, and a completed
@@ -112,7 +108,7 @@ is promised. Unexpected GPU startup failure restores CPU with an explanation.
 - `npm test`: GPU selection, driver floors, malformed detection, UUID selection,
   pinned downloads, native-process shutdown and activation rollback.
 - `npm run verify:gpu`: real renderer and production IPC with an isolated profile;
-  disabled state, both confirmations, cancel, preview, install and download failure.
+  GPU detection, size-only setup copy, manual activation, progress, and retry.
 - Physical GTX 1080 (8 GB, driver 560.94): FP32 GPU inference and CPU return tested.
   Modern/Blackwell package choice is covered by tests; no physical modern GPU was
   available for inference testing. Evidence is in `.cache/gpu-verification/`.

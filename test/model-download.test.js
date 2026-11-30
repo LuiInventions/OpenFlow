@@ -115,12 +115,14 @@ test("a stalled connection times out and recovers automatically", async t => {
   assert.equal(await fs.readFile(options.destination, "utf8"), "model");
 });
 
-test("cancelling does not restart a model download", async t => {
+test("cancelling does not restart a model download", { timeout: 2000 }, async t => {
   let requests = 0;
-  const options = await fixture(t, () => { requests++; });
+  const requestStarted = Promise.withResolvers();
+  const options = await fixture(t, () => { requests++; requestStarted.resolve(); });
   const controller = new AbortController();
   const pending = downloadFile({ ...options, expectedBytes: 5, signal: controller.signal });
-  setTimeout(() => controller.abort(), 30);
+  await requestStarted.promise;
+  controller.abort();
   await assert.rejects(pending);
   assert.equal(requests, 1);
 });

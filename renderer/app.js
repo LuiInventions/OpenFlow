@@ -790,6 +790,14 @@ let benchmarkCountdown;
 let benchmarkCountdownDevice;
 let benchmarkCountdownSeconds = Infinity;
 
+function hasCompatibleGpu(gpu) {
+  return Boolean(gpu?.checked && gpu.available && gpu.device);
+}
+
+function gpuDownloadSize(totalBytes) {
+  return `${(totalBytes / 1e9).toFixed(1)} GB`;
+}
+
 function setSetupNoticeVisible(notice, name, visible) {
   if (notice.hidden === !visible) return;
   notice.hidden = !visible;
@@ -841,10 +849,10 @@ function paintSetupNotices(model, downloading) {
   setSetupNoticeVisible(document.querySelector("#api-key-notice"), "apiKey",
     Boolean(model?.installed && (cpuMeasured || gpuOnly) && !gpuInProgress && !waitForGpuCheck && !apiKeyResolved && hasRoom && canShow("apiKey")));
   const gpuNotice = document.querySelector("#parakeet-gpu-notice");
-  const suggestGpu = Boolean(gpu.available && !gpu.installed && !gpuNoticeVisible && cpuMeasured && apiKeyResolved && canShow("parakeetGpu"));
+  const suggestGpu = Boolean(hasCompatibleGpu(gpu) && gpu.totalBytes > 0 && !gpu.installed && !gpuNoticeVisible && cpuMeasured && apiKeyResolved && canShow("parakeetGpu"));
   if (suggestGpu) {
     const message = gpuNotice.querySelector("[role=status]");
-    const label = `Parakeet can run up to 20× faster on a compatible NVIDIA GPU. Model and dependencies: about ${gpu.estimatedMinutes} min at 75 Mbps.`;
+    const label = `Enable Parakeet on your NVIDIA GPU. ${gpuDownloadSize(gpu.totalBytes)}.`;
     if (message.textContent !== label) message.textContent = label;
   }
   setSetupNoticeVisible(gpuNotice, "parakeetGpu", suggestGpu);
@@ -1145,21 +1153,22 @@ async function retryApiKey() {
 
 function gpuSwitchState(settings) {
   const gpu = settings.gpu || {};
-  const firstInstall = settings.parakeetDevice !== "gpu" && gpu.available && !gpu.installed;
+  const supported = hasCompatibleGpu(gpu);
+  const firstInstall = settings.parakeetDevice !== "gpu" && supported && !gpu.installed;
   const busy = gpu.installing || ["installing", "switching"].includes(state.gpuFlow?.stage) || settings.parakeet?.switching;
   const downloadingCpu = settings.parakeet?.downloading || state.modelDownloadStarting;
   const help = busy && (gpu.installing || state.gpuFlow?.stage === "installing") ? "Setting up Parakeet for GPU…"
     : downloadingCpu && !firstInstall ? "Downloading the Parakeet CPU model…"
     : busy ? "Preparing the Parakeet model…"
     : "Run the Parakeet model on your CPU or GPU.";
-  return { disabled: Boolean(busy || (downloadingCpu && !firstInstall) || (!gpu.available && settings.parakeetDevice !== "gpu")), help };
+  const disabled = Boolean(busy || (downloadingCpu && !firstInstall) || (!supported && settings.parakeetDevice !== "gpu"));
+  return { disabled, help, reason: supported ? "" : gpu.reason || "No compatible GPU found." };
 }
 
 function gpuSwitchHtml(settings) {
-  const gpu = settings.gpu || {};
   const active = settings.parakeetDevice === "gpu";
-  const { disabled, help } = gpuSwitchState(settings);
-  return `<div class="mode-toggle-card improvement-switch-row gpu-switch-row"><div class="gpu-model-info"><button type="button" class="engine-info-btn" aria-label="GPU requirements" aria-describedby="parakeet-gpu-requirements">${sttInfoIcon(false)}</button><div class="gpu-model-tooltip" id="parakeet-gpu-requirements" role="tooltip">A compatible NVIDIA graphics card is required to run Parakeet on your GPU.</div></div><div class="improvement-switch-copy mode-toggle-copy"><div class="improvement-switch-heading"><strong>Parakeet Models</strong></div><p id="gpu-device-help">${help}</p></div><div class="mode-slider-wrap"><span class="mode-slider-label${!active ? " active" : ""}">CPU</span><button type="button" class="switch-btn" role="switch" data-gpu-toggle${!gpu.available ? ` title="${esc(gpu.reason || "No compatible GPU found.")}"` : ""} aria-label="Use GPU for Parakeet" aria-describedby="gpu-device-help" aria-checked="${active}"${disabled ? " disabled" : ""}><span class="switch-thumb"></span></button><span class="mode-slider-label${active ? " active" : ""}">GPU</span></div>${processingSpeedsHtml(settings)}</div>`;
+  const { disabled, help, reason } = gpuSwitchState(settings);
+  return `<div class="mode-toggle-card improvement-switch-row gpu-switch-row"><div class="gpu-model-info"><button type="button" class="engine-info-btn" aria-label="GPU requirements" aria-describedby="parakeet-gpu-requirements">${sttInfoIcon(false)}</button><div class="gpu-model-tooltip" id="parakeet-gpu-requirements" role="tooltip">A compatible NVIDIA graphics card is required to run Parakeet on your GPU.</div></div><div class="improvement-switch-copy mode-toggle-copy"><div class="improvement-switch-heading"><strong>Parakeet Models</strong></div><p id="gpu-device-help">${help}</p></div><div class="mode-slider-wrap"><span class="mode-slider-label${!active ? " active" : ""}">CPU</span><button type="button" class="switch-btn" role="switch" data-gpu-toggle${reason ? ` title="${esc(reason)}"` : ""} aria-label="Use GPU for Parakeet" aria-describedby="gpu-device-help" aria-checked="${active}"${disabled ? " disabled" : ""}><span class="switch-thumb"></span></button><span class="mode-slider-label${active ? " active" : ""}">GPU</span></div>${processingSpeedsHtml(settings)}</div>`;
 }
 
 function paintGpuSwitch() {
@@ -1172,6 +1181,8 @@ function paintGpuSwitch() {
     if (toggle) {
       const active = settings.parakeetDevice === "gpu";
       toggle.disabled = control.disabled;
+      if (control.reason) toggle.title = control.reason;
+      else toggle.removeAttribute("title");
       toggle.setAttribute("aria-checked", String(active));
       const [cpu, gpu] = row.querySelectorAll(".mode-slider-label");
       cpu.classList.toggle("active", !active);
@@ -1200,9 +1211,12 @@ function paintGpuProgress() {
   } else {
     notice.title = file?.name || "";
     if (file) {
-      const phase = { checking: "Checking", downloading: "Downloading", retrying: "Downloading", verifying: "Verifying", extracting: "Installing" };
+      const phase = { checking: "Checking", downloading: "Downloading", retrying: "Downloading", verifying: "Verifying" };
       message = `${phase[file.phase] || "Preparing"} ${file.label}`;
-      status = file.phase === "retrying" ? "Reconnecting…" : `${modelDownloadPercent({ percent: Math.floor(file.receivedBytes / file.totalBytes * 100) })}%`;
+      if (file.phase === "retrying") status = "Reconnecting…";
+      if (file.phase === "downloading") status = `${modelDownloadPercent({ percent: Math.floor(file.receivedBytes / file.totalBytes * 100) })}%`;
+    } else if (progress?.phase === "installing") {
+      message = progress.label;
     } else if (progress?.phase === "complete") {
       message = "Finishing Parakeet GPU setup";
     }
@@ -1227,7 +1241,7 @@ function paintGpuModal() {
   const failed = flow.stage === "error";
   const title = failed ? `Could not switch to ${target}` : install ? "Install Parakeet for GPU?" : `Switch Parakeet to ${target}?`;
   const description = failed ? flow.error : install
-    ? `Parakeet model and GPU dependencies, ${(gpu.totalBytes / 1e9).toFixed(1)} GB total. About ${gpu.estimatedMinutes} min to download.`
+    ? `Parakeet model and GPU dependencies. ${gpuDownloadSize(gpu.totalBytes)}.`
     : flow.device === "cpu" && parakeet.speeds?.cpu?.state === "unavailable"
       ? "OpenFlow will download the CPU model for local dictation."
       : `Your next local dictations and voice notes will use ${target}.`;
@@ -1239,6 +1253,7 @@ function paintGpuModal() {
 function openGpuModal(trigger) {
   const settings = state.desk.settings;
   const device = settings.parakeetDevice === "gpu" ? "cpu" : "gpu";
+  if (device === "gpu" && !hasCompatibleGpu(settings.gpu)) return;
   state.gpuFlow = { stage: "confirm", device, install: device === "gpu" && !settings.gpu.installed, trigger };
   paintGpuModal();
   paintSpeechNotice(settings.parakeet);

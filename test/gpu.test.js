@@ -6,52 +6,6 @@ const path = require("node:path");
 const vm = require("node:vm");
 const { createRequire } = require("node:module");
 const gpu = require("../src/gpu");
-const { createDownloadEstimate } = require("../src/download-time");
-
-test("download time aggregates parallel transfers without counting resumed bytes", () => {
-  let time = 0;
-  const estimate = createDownloadEstimate(() => time);
-  estimate.record("first", 900, "downloading");
-  estimate.record("second", 0, "downloading");
-  assert.equal(estimate.remaining(1000, true), null);
-  time = 2000;
-  estimate.record("first", 1000, "downloading");
-  estimate.record("second", 100, "downloading");
-  assert.equal(estimate.remaining(800, true), 8);
-});
-
-test("download time stays stable for five seconds and smooths rate changes", () => {
-  let time = 0;
-  const estimate = createDownloadEstimate(() => time);
-  estimate.record("file", 0, "downloading");
-  time = 2000; estimate.record("file", 200, "downloading");
-  assert.equal(estimate.remaining(800, true), 8);
-  time = 3000; estimate.record("file", 300, "downloading");
-  assert.equal(estimate.remaining(700, true), 8);
-  time = 7000; estimate.record("file", 1200, "downloading");
-  assert.equal(estimate.remaining(1000, true), 8); // 75% old + 25% new rate = 125 B/s.
-});
-
-test("download time hides stale, completed and installation-only estimates", () => {
-  let time = 0;
-  const estimate = createDownloadEstimate(() => time);
-  estimate.record("file", 0, "downloading");
-  time = 2000; estimate.record("file", 200, "downloading");
-  assert.equal(estimate.remaining(800, true), 8);
-  time = 13000; assert.equal(estimate.remaining(800, true), null);
-  assert.equal(estimate.remaining(800, false), null);
-  assert.equal(estimate.remaining(0, true), null);
-});
-
-test("verified cached files and retries do not produce a false download rate", () => {
-  let time = 0;
-  const estimate = createDownloadEstimate(() => time);
-  estimate.record("cached", 1000000, "verifying");
-  assert.equal(estimate.remaining(1000, false), null);
-  estimate.record("file", 900, "retrying");
-  time = 10000; estimate.record("file", 900, "downloading");
-  assert.equal(estimate.remaining(100, true), null);
-});
 
 test("GPU setup extracts inference DLLs and licenses without developer or training files", () => {
   assert.deepEqual(gpu.archiveMembers("pkg/bin/cudnn64_8.dll\npkg/bin/cudnn_ops_infer64_8.dll\npkg/bin/cudnn_ops_train64_8.dll\npkg/include/cudnn.h\npkg/lib/cudnn.lib\npkg/LICENSE.txt\n"), ["pkg/bin/cudnn64_8.dll", "pkg/bin/cudnn_ops_infer64_8.dll", "pkg/LICENSE.txt"]);
@@ -86,11 +40,13 @@ test("every GPU download is pinned and hashed, including external FP32 encoder w
   for (const f of gpu.MODEL_FILES) { assert.match(f.url, /resolve\/[a-f0-9]{40}\//); assert.match(f.sha256, /^[a-f0-9]{64}$/); }
 });
 
-test("GPU installation downloads one component at a time and stops after a failure", async () => {
+test("GPU installation downloads one component at a time while unpacking and stops after a failure", async () => {
   const filename = path.resolve(__dirname, "../src/gpu.js");
   const realRequire = createRequire(filename), events = [], writes = [];
   const downloads = [];
-  let active = 0, failAt = 0;
+  let active = 0, failAt = 0, holdExtraction = false, unpacking = false;
+  const firstExtraction = Promise.withResolvers();
+  const downloadsFinished = Promise.withResolvers();
   const dlls = ["onnxruntime.dll", "onnxruntime_providers_cuda.dll", "sherpa-onnx-c-api.dll", "cufft64_10.dll", "cudnn64_8.dll"];
   const missing = () => { throw new Error("Not downloaded yet"); };
   const fakeFs = { readFileSync: missing, statSync: () => ({size:1}), createReadStream: missing };
@@ -107,8 +63,20 @@ test("GPU installation downloads one component at a time and stops after a failu
     module:loaded,process:{platform:"win32",arch:"x64",env:{}},AbortController,Buffer,Date,
     require: Object.assign(name => name === "node:fs" ? fakeFs : name === "node:fs/promises" ? fakeFsp
       : name === "node:module" ? {createRequire:()=>fakeAddonRequire}
-      : name === "node:util" ? {promisify:()=>async(_exe,args)=>({stdout:args[0]==="-tf"?"pkg/bin/onnxruntime.dll\n":"0, Test GPU, 6.1, 560.94, 8192, GPU-test\n"})}
-      : name === "node:child_process" ? {execFile:(_exe,args,_options,callback)=>callback(null,args[0]==="-tf"?"pkg/bin/onnxruntime.dll\n":"0, Test GPU, 6.1, 560.94, 8192, GPU-test\n","")}
+      : name === "node:util" ? {promisify:()=>async(_exe,args)=>{
+        if (args[0] === "-tf") return { stdout:"pkg/bin/onnxruntime.dll\n" };
+        if (args[0] === "-xf") {
+          assert.equal(unpacking, false);
+          unpacking = true;
+          if (holdExtraction) {
+            holdExtraction = false;
+            await firstExtraction.promise;
+          }
+          unpacking = false;
+          return { stdout:"" };
+        }
+        return { stdout:"0, Test GPU, 6.1, 560.94, 8192, GPU-test\n" };
+      }}
       : name === "./model-download" ? {downloadFile:async options=>{
         assert.equal(++active, 1);
         downloads.push(path.basename(options.destination));
@@ -116,31 +84,46 @@ test("GPU installation downloads one component at a time and stops after a failu
         await new Promise(resolve=>setImmediate(resolve));
         active--;
         if (downloads.length === failAt) throw new Error("Interrupted download");
+        options.onProgress({receivedBytes:options.expectedBytes,phase:"downloading"});
         options.onProgress({receivedBytes:options.expectedBytes,phase:"verifying"});
       }} : realRequire(name),{resolve:realRequire.resolve}),
   },{filename});
   await loaded.exports.detect();
   const plan = loaded.exports.plan("isolated-profile");
   const status = loaded.exports.status("isolated-profile");
-  assert.equal(plan.estimatedMinutes, status.estimatedMinutes);
+  assert.equal(plan.totalBytes, status.totalBytes);
   assert.equal(status.totalBytes, plan.files.reduce((sum, file) => sum + file.expectedBytes, 0));
-  assert.ok(plan.estimatedMinutes > 0);
   failAt = 2;
   await assert.rejects(loaded.exports.install("isolated-profile", value=>events.push(value)), /Interrupted download/);
   assert.equal(downloads.length, 2);
   assert.equal(events.at(-1).phase, "error");
   assert.equal(events.at(-1).activeFiles.length, 0);
+  assert.ok(writes.every(write => path.basename(write.file) !== "installed.json"));
   downloads.length = 0;
   events.length = 0;
   failAt = 0;
-  await loaded.exports.install("isolated-profile",value=>events.push(value));
+  holdExtraction = true;
+  const installing = loaded.exports.install("isolated-profile", value => {
+    events.push(value);
+    if (value.phase === "installing") downloadsFinished.resolve();
+  });
+  const waitForTransfers = setTimeout(() => downloadsFinished.reject(new Error("Downloads waited for archive extraction")), 2000);
+  try {
+    await downloadsFinished.promise;
+    assert.equal(unpacking, true);
+    assert.ok(writes.every(write => path.basename(write.file) !== "installed.json"));
+  } finally {
+    clearTimeout(waitForTransfers);
+    firstExtraction.resolve();
+    await installing;
+  }
   assert.deepEqual(downloads, Array.from(plan.files, file=>file.name));
   assert.ok(events.every(event=>event.activeFiles.length<=1));
   const files = events.flatMap(event=>Array.from(event.activeFiles)).filter(file=>file.phase==="downloading");
   assert.deepEqual(files.map(file=>file.name), downloads);
   assert.ok(files.every(file=>file.label && file.receivedBytes>0 && file.totalBytes>file.receivedBytes));
   assert.ok(events.some(event=>event.activeFiles.some(file=>file.phase==="verifying")));
-  assert.ok(events.some(event=>event.activeFiles.some(file=>file.phase==="extracting")));
+  assert.ok(events.some(event=>event.phase==="installing" && event.activeFiles.length===0));
   assert.equal(events.at(-1).phase,"complete");assert.equal(events.at(-1).activeFiles.length,0);
   assert.equal(events.at(-1).percent,100);
   assert.ok(writes.some(write=>path.basename(write.file)==="installed.json"));
