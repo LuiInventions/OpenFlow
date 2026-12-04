@@ -120,6 +120,49 @@ OpenFlow has **zero subscriptions or middleman fees**:
 
 ---
 
+## Tech Stack & Architecture
+
+OpenFlow is a **Windows-only desktop app** built on **Electron 37** (Chromium + **Node.js 22+**). There is no web framework and no bundler: the UI is plain HTML/CSS/JavaScript and the app logic is plain CommonJS modules, which keeps the installed app small and the code easy to read.
+
+| Layer | Technology | Role |
+| :--- | :--- | :--- |
+| **Languages** | JavaScript (Node.js, CommonJS), HTML/CSS, **PowerShell 5.1** with inline C# (`Add-Type`) | App logic and UI in JS; Windows-specific helpers in PowerShell/C#. |
+| **Desktop shell** | **Electron 37** | Main process (`electron/main.cjs`): windows, tray, global shortcuts, IPC. |
+| **UI (renderer)** | Vanilla JS, HTML, CSS (`renderer/`) | App window, floating bubble, note editor, overlay; Light and Dark themes. Runs with `contextIsolation` and `sandbox` enabled and reaches the main process only through `electron/preload.cjs`. |
+| **Audio capture** | Web Audio `AudioWorklet` (`renderer/capture-worklet.js`) | Records the selected input device as 24 kHz 16-bit PCM, detects silence vs. speech, and drives the level meter. |
+| **Local speech-to-text** | **NVIDIA Parakeet TDT 0.6B v3** (int8 ONNX) via **`sherpa-onnx-node`** | Offline recognition in a separate worker process (`src/parakeet-worker.js`), so the UI never blocks. The model is downloaded on request from Hugging Face (pinned revision, SHA-256 verified, resumable). |
+| **Optional GPU mode** | sherpa-onnx CUDA builds (CUDA 11.8 or 12.8, chosen by GPU generation) | NVIDIA GPU acceleration, downloaded and verified on demand (`src/gpu.js`). A built-in benchmark measures the CPU and GPU speed of the installed models. |
+| **Cloud speech-to-text & AI** | **OpenAI API** over HTTPS (`gpt-transcribe`; text model selectable in Settings) | Optional. Transcription, Polish/Compact dictation and note improvement (`src/providers.js`, `src/text-completion.js`). |
+| **Windows integration** | PowerShell helpers in `electron/` (`chord.ps1`, `paste.ps1`, `unmute.ps1`, `micrepair.ps1`) | Low-level keyboard hook for the shortcut chord, UI Automation to detect a focused text field and paste into it, microphone unmute/repair. |
+| **Screenshots** | Bundled **Flameshot 14.0.0** (`vendor/flameshot`) | The screenshot action in the bubble. |
+| **Storage & secrets** | Local JSON store in the user profile (`src/store.js`); API key encrypted with Electron **`safeStorage`** (Windows DPAPI) | Notes, history, usage and settings stay on the PC. Only audio/text you deliberately send to OpenAI leaves it. |
+| **Packaging** | **electron-builder 26** (NSIS) | Small web-stub installer that downloads the app package from GitHub Releases, plus a full local installer. |
+| **Tests & CI** | Node's built-in test runner (`node --test`), Electron-based `verify:*` scripts, **GitHub Actions** | Unit tests in `test/`; scripted UI/GPU/benchmark checks in `scripts/`; a Windows release build on every `v*` tag. |
+
+### Project layout
+
+```text
+electron/   Main process, preload script, Windows PowerShell helpers
+renderer/   UI: app window, bubble, notes, overlay, styles, sounds
+src/        Core logic: dictation flow, providers, Parakeet (host + worker), GPU, benchmark, store, commands, shortcuts
+test/       node:test unit tests and fixtures
+scripts/    Package verification, UI checks, release preparation
+build/      Icons, NSIS installer scripts, local-build config
+docs/       Screenshots, verification notes, dictation prompts
+vendor/     Bundled Flameshot build
+.github/    GitHub Actions release workflow
+```
+
+### Workflows
+
+- **Develop:** `npm ci`, then `npm start` runs the app straight from the source tree. No build step is needed.
+- **Test:** `npm test` runs the unit-test suite. The `verify:*` scripts (for example `verify:settings`, `verify:gpu`, `verify:benchmark`, `verify:package`) launch Electron or inspect the packaged app to check what unit tests cannot.
+- **Package:** `npm run dist` builds the NSIS web installer; `npm run dist:local` builds a full offline installer without publishing (see below).
+- **Release:** pushing a `v*` tag triggers the **Build Windows release** workflow (`.github/workflows/release-build.yml`) on a `windows-latest` runner. It runs `npm ci`, the tests and `verify:*` checks, builds both installers, verifies the package, and uploads the release artifacts. Stub-installer downloads come from GitHub Releases.
+- **Design principles:** local-first (offline works out of the box), no accounts or subscriptions, secrets encrypted at rest, renderer sandboxed from Node.
+
+---
+
 ## Installation & Building from Source
 
 ### Download Installer (Recommended)
