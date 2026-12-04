@@ -49,14 +49,6 @@ vendor/     Bundled Flameshot build
 .github/    GitHub Actions release workflow
 ```
 
-### Workflows
-
-- **Develop:** `npm ci`, then `npm start` runs the app straight from the source tree. No build step is needed.
-- **Test:** `npm test` runs the unit-test suite. The `verify:*` scripts (for example `verify:settings`, `verify:gpu`, `verify:benchmark`, `verify:package`) launch Electron or inspect the packaged app to check what unit tests cannot.
-- **Package:** `npm run dist` builds the NSIS web installer; `npm run dist:local` builds a full offline installer without publishing (see below).
-- **Release:** pushing a `v*` tag triggers the **Build Windows release** workflow (`.github/workflows/release-build.yml`) on a `windows-latest` runner. It runs `npm ci`, the tests and `verify:*` checks, builds both installers, verifies the package, and uploads the release artifacts. Stub-installer downloads come from GitHub Releases.
-- **Design principles:** local-first (offline works out of the box), no accounts or subscriptions, secrets encrypted at rest, renderer sandboxed from Node.
-
 ---
 
 ## Floating Bubble & Symbols
