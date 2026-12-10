@@ -8,6 +8,7 @@ const { pathToFileURL } = require("node:url");
 const { createStore } = require("../src/store");
 const { TEXT_MODELS } = require("../src/note-improve");
 const root = path.resolve(__dirname,"..");
+app.commandLine.appendSwitch("force-device-scale-factor", "1");
 app.setPath("userData",fs.mkdtempSync(path.join(os.tmpdir(),"openflow-controls-")));
 app.whenReady().then(async()=>{
   const win=new BrowserWindow({width:820,height:540,show:false,webPreferences:{offscreen:true}});
@@ -22,9 +23,12 @@ app.whenReady().then(async()=>{
     fs.writeFileSync(path.join(cache,"settings-controls.html"),fs.readFileSync(path.join(root,"renderer/index.html"),"utf8").replace("<head>","<head>"+mock));
     await win.loadFile(path.join(cache,"settings-controls.html"));
     await win.webContents.insertCSS("*{transition:none!important;animation:none!important;}");
-    const settings={...createStore(":memory:").getSettings(),textImprovementModels:TEXT_MODELS,hasKey:true,hasWorkingKey:true,inputDeviceId:"usb",inputDeviceLabel:"USB microphone"};
+    const settings={...createStore(":memory:").getSettings(),textImprovementModels:TEXT_MODELS,hasKey:true,hasWorkingKey:true,inputDeviceId:"usb",inputDeviceLabel:"USB microphone",openAtLogin:true};
     await win.webContents.executeJavaScript(`window.__desk={settings:${JSON.stringify(settings)},commands:[],pads:[],history:[]};window.__updates=[];
-      window.openflow={dispatch:async(action,payload)=>{if(action==='settings.save'){__updates.push(payload);Object.assign(__desk.settings,payload);return {settings:__desk.settings};}if(action==='desk.snapshot')return __desk;return {};}};
+      window.openflow={dispatch:async(action,payload)=>{
+        if(action==='settings.save'||action==='settings.soundVolume'){__updates.push(payload);Object.assign(__desk.settings,payload);return {settings:__desk.settings,soundVolume:__desk.settings.soundVolume};}
+        if(action==='desk.snapshot')return __desk;return {};
+      }};
       state.desk=__desk;state.view='settings';render();`);
     const results=[];
     for(const width of [820,720]) {
@@ -128,6 +132,24 @@ app.whenReady().then(async()=>{
     assert.equal(bubble.updates.length, 7);
     await win.webContents.executeJavaScript("document.querySelector('.manage-elements-card').scrollIntoView();new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))");
     fs.writeFileSync(path.join(cache,"manage-elements-light.png"),(await win.webContents.capturePage()).toPNG());
+    const newControls=await win.webContents.executeJavaScript(`(async()=>{
+      const slider=document.querySelector('#dictation-volume');
+      const sliderCard=slider.closest('.mode-toggle-card');
+      const toggle=()=>document.querySelector('[data-autostart-toggle]');
+      const initial={volume:slider.valueAsNumber,autostart:toggle().getAttribute('aria-checked')};
+      slider.focus();slider.value='0';slider.dispatchEvent(new Event('input',{bubbles:true}));
+      slider.dispatchEvent(new Event('change',{bubbles:true}));
+      await Promise.resolve();
+      const output=slider.nextElementSibling.value, retainedFocus=document.activeElement===slider;
+      toggle().click();await new Promise(resolve=>requestAnimationFrame(resolve));
+      const off=toggle().getAttribute('aria-checked');
+      toggle().click();await new Promise(resolve=>requestAnimationFrame(resolve));
+      return {initial,output,retainedFocus,off,on:toggle().getAttribute('aria-checked'),
+        section:toggle().closest('.settings-card').querySelector('.section-label').textContent,
+        afterSounds:!!sliderCard.previousElementSibling.querySelector('[data-dictation-sounds-toggle]'),updates:__updates.slice(-3)};
+    })()`);
+    assert.deepEqual(newControls,{initial:{volume:100,autostart:"true"},output:"0%",retainedFocus:true,off:"false",on:"true",
+      section:"Style & App",afterSounds:true,updates:[{soundVolume:0},{openAtLogin:false},{openAtLogin:true}]});
     win.setContentSize(820,540);
     await win.webContents.executeJavaScript(`document.documentElement.dataset.theme='dark';document.querySelector('#input-device').scrollIntoView({block:'center'});new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))`);
     await win.webContents.executeJavaScript(`document.querySelector('#input-device').click();new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))`);

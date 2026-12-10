@@ -52,6 +52,24 @@ test("old profiles without a theme default to dark and a chosen light theme surv
   assert.equal(createStore(file).getSettings().theme, "dark");
 });
 
+test("dictation sound volume defaults to full and keeps muted and adjusted values across restarts", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "openflow-volume-"));
+  try {
+    const file = path.join(dir, "profile.json");
+    fs.writeFileSync(file, JSON.stringify({ settings: { sounds: false } }));
+    const store = createStore(file);
+    assert.equal(store.getSettings().soundVolume, 100);
+    for (const [soundVolume, expected] of [[37.4, 37], [-10, 0], [120, 100], [null, 100]]) {
+      store.updateSettings({ soundVolume });
+      const settings = createStore(file).getSettings();
+      assert.equal(settings.soundVolume, expected);
+      assert.equal(settings.sounds, false);
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("folders, meetings, and file reload keep local data", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "openflow-"));
   const file = path.join(dir, "openflow.json");

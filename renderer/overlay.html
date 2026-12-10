@@ -228,10 +228,17 @@
       error: new Audio("sounds/error.wav"),
     };
 
+    function applySoundConfig(config) {
+      if (typeof config?.sounds === "boolean") soundsEnabled = config.sounds;
+      if (Number.isFinite(config?.soundVolume)) {
+        for (const clip of Object.values(clips)) clip.volume = config.soundVolume / 100;
+      }
+    }
+
     function play(name) {
       if (!soundsEnabled) return;
       const clip = clips[name];
-      if (!clip) return;
+      if (!clip || clip.volume === 0) return;
       clip.currentTime = 0;
       clip.play().catch(() => {});
     }
@@ -954,7 +961,7 @@
     }
 
     function applyState(state) {
-      if (state && typeof state.sounds === "boolean") soundsEnabled = state.sounds;
+      applySoundConfig(state);
       const next = state && state.mode;
       if (armed || mode === "listening" || mode === "working") {
         if (!next || next === "idle" || next === "hidden" || next === "result" || next === "error") return;
@@ -1043,8 +1050,12 @@
     if (window.openflow) {
       window.openflow.on("bar-command", (message) => {
         if (!message) return;
+        if (message.type === "sound-config") {
+          applySoundConfig(message);
+          return;
+        }
         if (message.type === "config") {
-          soundsEnabled = message.sounds !== false;
+          applySoundConfig(message);
           applyCleanupConfig(message);
           if (message.floatingBubble) floatingBubble = message.floatingBubble;
           if (Array.isArray(message.bubbleElements)) bubbleElements = message.bubbleElements;
@@ -1122,7 +1133,7 @@
     if (window.openflow) {
       window.openflow.dispatch("settings.get").then((s) => {
         if (!s) return;
-        soundsEnabled = s.sounds !== false;
+        applySoundConfig(s);
         applyCleanupConfig(s);
         if (s.floatingBubble) floatingBubble = s.floatingBubble;
         if (Array.isArray(s.bubbleElements)) bubbleElements = s.bubbleElements;

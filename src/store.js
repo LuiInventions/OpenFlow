@@ -36,6 +36,7 @@ function blank() {
       startInTray: true,
       openAtLogin: false,
       sounds: true,
+      soundVolume: 100,
       inputDeviceId: "",
       inputDeviceLabel: "",
       theme: "dark",
@@ -93,6 +94,8 @@ function createStore(filePath) {
   }
 
   function normalizeCleanup() {
+    const volume = data.settings.soundVolume;
+    data.settings.soundVolume = Number.isFinite(volume) ? Math.min(100, Math.max(0, Math.round(volume))) : 100;
     data.settings.inputDeviceId = normalizeInputId(data.settings.inputDeviceId);
     data.settings.inputDeviceLabel = data.settings.inputDeviceId && typeof data.settings.inputDeviceLabel === "string" ? data.settings.inputDeviceLabel.trim().slice(0, 256) : "";
     data.settings.theme = data.settings.theme === "light" ? "light" : "dark";

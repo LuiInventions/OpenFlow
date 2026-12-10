@@ -1029,19 +1029,20 @@ function settingsHtml() {
   const modeTitle = isToggle ? "Press Once to Start / Second Time to Stop" : "Hold Shortcut to Dictate";
   const soundsOn = settings.sounds !== false;
   const soundCard = `<div class="mode-toggle-card"><div class="mode-toggle-copy"><strong>Dictation Sounds</strong><span>Play sound cues when dictation starts or finishes.</span></div><div class="mode-slider-wrap"><span class="mode-slider-label${!soundsOn ? " active" : ""}">Off</span><button type="button" class="switch-btn" role="switch" data-dictation-sounds-toggle aria-checked="${soundsOn ? "true" : "false"}" aria-label="Dictation Sounds"><span class="switch-thumb"></span></button><span class="mode-slider-label${soundsOn ? " active" : ""}">On</span></div></div>`;
+  const soundVolume = settings.soundVolume ?? 100;
+  const volumeCard = `<div class="mode-toggle-card"><div class="mode-toggle-copy"><strong><label for="dictation-volume">Sound Volume</label></strong><span id="dictation-volume-help">Adjust the volume of dictation sounds.</span></div><div class="volume-slider-wrap"><input type="range" id="dictation-volume" min="0" max="100" value="${soundVolume}" style="--volume-position:${soundVolume}%" aria-describedby="dictation-volume-help" aria-valuetext="${soundVolume}%"><output for="dictation-volume" aria-hidden="true">${soundVolume}%</output></div></div>`;
   const modeDesc = isToggle
     ? "Press the shortcut once to start recording, and press it a second time to finish."
     : "Keep the shortcut held down while speaking and release to finish dictation.";
   const inputCard = `<div class="mode-toggle-card input-device-card"><div class="mode-toggle-copy"><strong><label for="input-device">Input device</label></strong><span id="input-device-help">Microphone used for dictation and voice notes.</span><span class="input-device-status" id="input-device-status" role="status">${esc(inputDeviceStatus(settings))}</span></div>${inputDeviceSelect(settings)}</div>`;
-  const dictationCard = `<div class="settings-card"><div class="section-label">Dictation</div><div class="shortcut-grid" role="radiogroup" aria-label="Dictation Shortcut">${shortcutHtml}</div><div class="mode-toggle-card"><div class="mode-toggle-copy"><strong>${modeTitle}</strong><span>${modeDesc}</span></div><div class="mode-slider-wrap"><span class="mode-slider-label${!isToggle ? " active" : ""}">Hold</span><button type="button" class="switch-btn" role="switch" data-dictation-mode-toggle aria-checked="${isToggle ? "true" : "false"}" aria-label="Toggle between Hold to Dictate and Press to Start/Stop"><span class="switch-thumb"></span></button><span class="mode-slider-label${isToggle ? " active" : ""}">Start / Stop</span></div></div>${soundCard}${inputCard}</div>`;
+  const dictationCard = `<div class="settings-card"><div class="section-label">Dictation</div><div class="shortcut-grid" role="radiogroup" aria-label="Dictation Shortcut">${shortcutHtml}</div><div class="mode-toggle-card"><div class="mode-toggle-copy"><strong>${modeTitle}</strong><span>${modeDesc}</span></div><div class="mode-slider-wrap"><span class="mode-slider-label${!isToggle ? " active" : ""}">Hold</span><button type="button" class="switch-btn" role="switch" data-dictation-mode-toggle aria-checked="${isToggle ? "true" : "false"}" aria-label="Toggle between Hold to Dictate and Press to Start/Stop"><span class="switch-thumb"></span></button><span class="mode-slider-label${isToggle ? " active" : ""}">Start / Stop</span></div></div>${soundCard}${volumeCard}${inputCard}</div>`;
   const dark = settings.theme !== "light";
-  const styleCard = `<div class="settings-card"><div class="section-label">Style</div><div class="mode-toggle-card"><div class="mode-toggle-copy"><strong>Light / Dark</strong><span>Choose a light or dark appearance.</span></div><div class="mode-slider-wrap"><span class="mode-slider-label${!dark ? " active" : ""}">Light</span><button type="button" class="switch-btn" role="switch" data-theme-toggle aria-checked="${dark ? "true" : "false"}" aria-label="Dark mode"><span class="switch-thumb"></span></button><span class="mode-slider-label${dark ? " active" : ""}">Dark</span></div></div></div>`;
+  const autostart = settings.openAtLogin !== false;
+  const autostartCard = `<div class="mode-toggle-card"><div class="mode-toggle-copy"><strong>Autostart</strong><span id="autostart-help">Start OpenFlow when you sign in to Windows.</span></div><div class="mode-slider-wrap"><span class="mode-slider-label${!autostart ? " active" : ""}">Off</span><button type="button" class="switch-btn" role="switch" data-autostart-toggle aria-checked="${autostart}" aria-label="Autostart" aria-describedby="autostart-help"${settings.autostartAvailable === false ? " disabled" : ""}><span class="switch-thumb"></span></button><span class="mode-slider-label${autostart ? " active" : ""}">On</span></div></div>`;
+  const styleCard = `<div class="settings-card"><div class="section-label">Style &amp; App</div><div class="mode-toggle-card"><div class="mode-toggle-copy"><strong>Light / Dark</strong><span>Choose a light or dark appearance.</span></div><div class="mode-slider-wrap"><span class="mode-slider-label${!dark ? " active" : ""}">Light</span><button type="button" class="switch-btn" role="switch" data-theme-toggle aria-checked="${dark ? "true" : "false"}" aria-label="Dark mode"><span class="switch-thumb"></span></button><span class="mode-slider-label${dark ? " active" : ""}">Dark</span></div></div>${autostartCard}</div>`;
   const hint = settings.hasKey ? "Saved locally" : "sk-... (optional with Parakeet v3)";
-  const ask = (sttEngine === "openai" && !settings.hasKey)
-    ? `<div class="prompt-banner">Please enter your OpenAI API key to use cloud speech recognition, or switch to Parakeet v3 (Local).</div>`
-    : "";
   const keyMessage = state.apiKeyError || apiKeyMessage(settings);
-  const keyBlock = `<div class="api-key-block">${ask}<label class="key">OpenAI API Key ${sttEngine === "parakeet" ? "(Optional)" : ""}<div class="key-row"><input id="api-key" type="password" autocomplete="off" spellcheck="false" placeholder="${esc(hint)}"${settings.hasKey ? " readonly" : ""}><button type="button" id="save-key" class="btn-primary" disabled>${settings.hasKey ? "Saved" : "Save Key"}</button><button type="button" id="remove-key" class="key-remove-btn" aria-label="Remove saved API key" title="Remove saved API key"${settings.hasKey ? "" : " hidden"}><svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"/></svg></button></div></label>${keyMessage ? `<p class="api-key-status" role="status">${esc(keyMessage)}</p>` : ""}${apiKeyRetry(settings)}</div>`;
+  const keyBlock = `<div class="api-key-block"><label class="key">OpenAI API Key ${sttEngine === "parakeet" ? "(Optional)" : ""}<div class="key-row"><input id="api-key" type="password" autocomplete="off" spellcheck="false" placeholder="${esc(hint)}"${settings.hasKey ? " readonly" : ""}><button type="button" id="save-key" class="btn-primary" disabled>${settings.hasKey ? "Saved" : "Save Key"}</button><button type="button" id="remove-key" class="key-remove-btn" aria-label="Remove saved API key" title="Remove saved API key"${settings.hasKey ? "" : " hidden"}><svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"/></svg></button></div></label>${keyMessage ? `<p class="api-key-status" role="status">${esc(keyMessage)}</p>` : ""}${apiKeyRetry(settings)}</div>`;
   const sttCard = `<div class="settings-card models-settings-card"><div class="section-label">Models</div>${sttCardsHtml(sttEngine)}${improvementSwitches(settings)}${keyBlock}</div>`;
 
   // Floating Bubble Appearance
@@ -1975,7 +1976,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
     const sttSelect = event.target.closest("[data-stt-select]");
     if (sttSelect && window.openflow) {
-      if (sttSelect.getAttribute("aria-disabled") === "true") return;
+      if (sttSelect.matches('[aria-disabled="true"], [aria-checked="true"]')) return;
       const nextEngine = sttSelect.dataset.sttSelect === "openai" ? "openai" : "parakeet";
       state.confirmDeleteId = null;
       state.confirmSttEngine = nextEngine;
@@ -2011,6 +2012,20 @@ document.addEventListener("DOMContentLoaded", () => {
       const settings = (state.desk && state.desk.settings) || {};
       await window.openflow.dispatch("settings.save", { theme: settings.theme === "dark" ? "light" : "dark" });
       await load();
+      return;
+    }
+
+    const autostartToggle = event.target.closest("[data-autostart-toggle]");
+    if (autostartToggle && !autostartToggle.disabled && window.openflow) {
+      autostartToggle.disabled = true;
+      try {
+        await window.openflow.dispatch("settings.save", { openAtLogin: autostartToggle.getAttribute("aria-checked") !== "true" });
+        await load();
+      } catch {
+        autostartToggle.disabled = false;
+        const status = document.querySelector("#autostart-help");
+        if (status) status.textContent = "Windows could not change Autostart. Try again.";
+      }
       return;
     }
 
@@ -2099,6 +2114,13 @@ document.addEventListener("DOMContentLoaded", () => {
   const viewElement = document.querySelector("#view");
   if (viewElement) {
     viewElement.addEventListener("input", (event) => {
+      if (event.target.id === "dictation-volume") {
+        const volume = `${event.target.value}%`;
+        event.target.style.setProperty("--volume-position", volume);
+        event.target.setAttribute("aria-valuetext", volume);
+        event.target.nextElementSibling.value = volume;
+        return;
+      }
       const notesSearch = event.target && event.target.id === "notes-search-input";
       const commandsSearch = event.target && event.target.id === "commands-search-input";
       if (notesSearch || commandsSearch) {
@@ -2114,6 +2136,17 @@ document.addEventListener("DOMContentLoaded", () => {
             nextInput.selectionStart = nextInput.selectionEnd = nextInput.value.length;
           }
         }
+      }
+    });
+    viewElement.addEventListener("change", async (event) => {
+      if (event.target.id !== "dictation-volume" || !window.openflow) return;
+      try {
+        const { soundVolume } = await window.openflow.dispatch("settings.soundVolume", { soundVolume: event.target.valueAsNumber });
+        state.desk.settings.soundVolume = soundVolume;
+      } catch {
+        const savedVolume = state.desk.settings.soundVolume ?? 100;
+        event.target.value = savedVolume;
+        event.target.dispatchEvent(new Event("input", { bubbles: true }));
       }
     });
   }

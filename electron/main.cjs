@@ -70,6 +70,9 @@ const speechSessions = new Map();
 const pendingCaptures = new Set();
 let captureId = 0;
 const root = path.join(__dirname, "..");
+const startupName = "OpenFlow";
+const startupPath = `"${process.execPath}"`;
+const autostartAvailable = process.platform === "win32" && app.isPackaged;
 
 function speechModelStatus(userData = app.getPath("userData")) {
   const status = parakeet.getStatus(userData);
@@ -967,6 +970,8 @@ function publicSettings() {
     : defaultElements;
   return {
     ...settings,
+    autostartAvailable,
+    openAtLogin: !autostartAvailable || isAutostartEnabled(),
     sttEngine,
     dictationShortcut: shortcut.id,
     shortcutKeys: shortcut.labels,
@@ -987,6 +992,11 @@ function publicSettings() {
   };
 }
 
+function isAutostartEnabled() {
+  return app.getLoginItemSettings({ path: startupPath }).launchItems.some(item =>
+    item.scope === "user" && item.name === startupName && item.enabled);
+}
+
 function applyFloatingBubbleState() {
   if (!store || !overlayWindow || overlayWindow.isDestroyed()) return;
   const settings = store.getSettings();
@@ -1004,6 +1014,7 @@ function applyFloatingBubbleState() {
   sendBar({
     type: "config",
     sounds: settings.sounds !== false,
+    soundVolume: settings.soundVolume,
     inputDeviceId: normalizeInputId(settings.inputDeviceId),
     floatingBubble: mode,
     bubbleElements: elements,
@@ -1019,7 +1030,8 @@ function sendOverlay(state) {
   if (!overlayWindow || overlayWindow.isDestroyed()) return;
   clearTimeout(overlayTimer);
   const mode = !state || !state.mode || state.mode === "hidden" ? "idle" : state.mode;
-  const next = { ...state, mode, sounds: !store || store.getSettings().sounds !== false };
+  const settings = store?.getSettings();
+  const next = { ...state, mode, sounds: settings?.sounds !== false, soundVolume: settings?.soundVolume };
   if (!overlayWindow.isVisible()) overlayWindow.showInactive();
   const deliver = () => {
     if (!overlayWindow.isDestroyed()) overlayWindow.webContents.send("overlay-state", next);
@@ -1620,6 +1632,12 @@ const actions = {
     await ensureApiKeyStatus().validate(true);
     return { settings: publicSettings() };
   },
+  "settings.soundVolume": (payload) => {
+    if (!Number.isFinite(payload.soundVolume)) throw new Error("Choose a volume between 0 and 100.");
+    const { soundVolume } = store.updateSettings({ soundVolume: payload.soundVolume });
+    sendBar({ type: "sound-config", soundVolume });
+    return { soundVolume };
+  },
   "settings.save": async (payload) => {
     const previousCleanupMode = store.getSettings().dictationCleanupMode;
     const previousEngine = store.getSettings().sttEngine;
@@ -1708,6 +1726,11 @@ const actions = {
       patch.noteImproveEnabled = true;
       patch.dictationCleanupEnabled = true;
       patch.dictationCleanupMode = "polished";
+    }
+    if (autostartAvailable && typeof payload?.openAtLogin === "boolean") {
+      // Reuse the installer's Run entry. Windows retains its enabled state on updates.
+      app.setLoginItemSettings({ name: startupName, path: startupPath, openAtLogin: true, enabled: payload.openAtLogin });
+      if (isAutostartEnabled() !== payload.openAtLogin) throw new Error("Windows could not change the Autostart setting.");
     }
     store.updateSettings(patch);
     if (patch.theme) {
